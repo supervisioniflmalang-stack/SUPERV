@@ -1,0 +1,487 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  type WriteBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  DEFAULT_BRANDING,
+  DEFAULT_RAPORT_CONFIG,
+  hashRaportOtp,
+  resolveLogoDisplayConfig,
+} from './raportUtils';
+import type {
+  AppBranding,
+  PublishedRaport,
+  RaportAttachment,
+  RaportConfig,
+  RaportInput,
+} from './types';
+
+function sanitizeScore(val: unknown): number | null {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  if (val < 0 || val > 100) return null;
+  return val;
+}
+
+function sanitizeAttachments(
+  list: RaportAttachment[] | undefined,
+  defaultScope: 'general' | 'individual'
+): RaportAttachment[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((a) => a && typeof a.title === 'string' && typeof a.url === 'string')
+    .map((a) => ({
+      id: a.id || `${defaultScope}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title: a.title.trim(),
+      url: a.url.trim(),
+      description: typeof a.description === 'string' ? a.description.trim() : '',
+      scope: a.scope ?? defaultScope,
+    }));
+}
+
+const MAX_BATCH_OPS = 380;
+
+async function commitBatched(ops: Array<(batch: WriteBatch) => void>): Promise<void> {
+  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+    const chunk = ops.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    chunk.forEach((op) => op(batch));
+    await batch.commit();
+  }
+}
+
+// ============================================================
+// GLOBAL BRANDING (LOGO IFL)
+// ============================================================
+
+export async function getAppBranding(): Promise<AppBranding> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'branding'));
+    if (!snap.exists()) return { ...DEFAULT_BRANDING };
+    const data = snap.data() as Partial<AppBranding>;
+    const cfg = resolveLogoDisplayConfig(data);
+    return {
+      logoDataUrl: typeof data.logoDataUrl === 'string' ? data.logoDataUrl : '',
+      organizationName:
+        typeof data.organizationName === 'string' && data.organizationName.trim()
+          ? data.organizationName
+          : DEFAULT_BRANDING.organizationName,
+      logoShape: cfg.shape,
+      logoFit: cfg.fit,
+      logoPadding: cfg.padding,
+      logoBg: cfg.bg,
+      logoPdfSize: cfg.pdfSize,
+      logoPdfAlign: cfg.pdfAlign,
+      logoShowInPdfHeader: cfg.showInPdfHeader,
+      updatedAt: data.updatedAt,
+    };
+  } catch {
+    return { ...DEFAULT_BRANDING };
+  }
+}
+
+export async function saveAppBranding(branding: Omit<AppBranding, 'updatedAt'>): Promise<AppBranding> {
+  const cfg = resolveLogoDisplayConfig(branding);
+  const payload = {
+    logoDataUrl: typeof branding.logoDataUrl === 'string' ? branding.logoDataUrl : '',
+    organizationName: branding.organizationName.trim() || DEFAULT_BRANDING.organizationName,
+    logoShape: cfg.shape,
+    logoFit: cfg.fit,
+    logoPadding: cfg.padding,
+    logoBg: cfg.bg,
+    logoPdfSize: cfg.pdfSize,
+    logoPdfAlign: cfg.pdfAlign,
+    logoShowInPdfHeader: cfg.showInPdfHeader,
+  };
+  try {
+    await setDoc(doc(db, 'settings', 'branding'), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'settings/branding');
+  }
+}
+
+/** Push latest logo & display config onto all already-published raport snapshots in a period. */
+export async function syncBrandingToPublishedRaports(
+  periodId: string,
+  branding: AppBranding,
+  publishedMap: Record<string, PublishedRaport>
+): Promise<number> {
+  const list = Object.values(publishedMap);
+  if (list.length === 0) return 0;
+  const logoConfig = resolveLogoDisplayConfig(branding);
+  const orgName = branding.organizationName.trim() || DEFAULT_BRANDING.organizationName;
+  const ops: Array<(batch: WriteBatch) => void> = list.map((snap) => (batch) => {
+    batch.update(doc(db, 'periods', periodId, 'published_raports', snap.codeHash), {
+      logoDataUrl: branding.logoDataUrl || '',
+      logoConfig,
+      organizationName: orgName,
+    });
+  });
+  try {
+    await commitBatched(ops);
+    return list.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}/published_raports`);
+  }
+}
+
+// ============================================================
+// RAPORT CONFIG (PER PERIOD)
+// ============================================================
+
+export async function getRaportConfig(periodId: string): Promise<RaportConfig> {
+  try {
+    const snap = await getDoc(doc(db, 'periods', periodId, 'raport_config', 'main'));
+    if (!snap.exists()) return { ...DEFAULT_RAPORT_CONFIG };
+    const data = snap.data() as Partial<RaportConfig>;
+    return {
+      useEqualWeights: data.useEqualWeights ?? true,
+      weights: data.weights ?? { ...DEFAULT_RAPORT_CONFIG.weights },
+      gradeThresholds:
+        Array.isArray(data.gradeThresholds) && data.gradeThresholds.length > 0
+          ? data.gradeThresholds
+          : DEFAULT_RAPORT_CONFIG.gradeThresholds,
+      belowThresholdLabel: data.belowThresholdLabel || DEFAULT_RAPORT_CONFIG.belowThresholdLabel,
+      kpiDriveUrl: data.kpiDriveUrl ?? '',
+      attendanceDriveUrl: data.attendanceDriveUrl ?? '',
+      departmentLinks: data.departmentLinks ?? {},
+      generalAttachments: Array.isArray(data.generalAttachments) ? data.generalAttachments : [],
+      requireOtpForEmailMembers: Boolean(data.requireOtpForEmailMembers),
+      updatedAt: data.updatedAt,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `periods/${periodId}/raport_config/main`);
+  }
+}
+
+export async function saveRaportConfig(periodId: string, config: Omit<RaportConfig, 'updatedAt'>): Promise<void> {
+  try {
+    await setDoc(doc(db, 'periods', periodId, 'raport_config', 'main'), {
+      useEqualWeights: config.useEqualWeights,
+      weights: config.weights,
+      gradeThresholds: config.gradeThresholds,
+      belowThresholdLabel: config.belowThresholdLabel.trim() || 'Sangat Kurang',
+      kpiDriveUrl: config.kpiDriveUrl.trim(),
+      attendanceDriveUrl: config.attendanceDriveUrl.trim(),
+      departmentLinks: config.departmentLinks ?? {},
+      generalAttachments: (config.generalAttachments ?? []).map((a) => ({
+        id: a.id,
+        title: a.title.trim(),
+        url: a.url.trim(),
+        description: a.description?.trim() ?? '',
+        scope: 'general',
+      })),
+      requireOtpForEmailMembers: Boolean(config.requireOtpForEmailMembers),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/raport_config/main`);
+  }
+}
+
+// ============================================================
+// RAPORT RAW INPUTS (ADMIN ONLY)
+// ============================================================
+
+export async function loadAllRaportInputs(periodId: string): Promise<Record<string, RaportInput>> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'periods', periodId, 'raport_inputs'), limit(1000))
+    );
+    const map: Record<string, RaportInput> = {};
+    for (const d of snap.docs) {
+      const data = d.data() as RaportInput;
+      const key = data.memberId || d.id;
+      map[key] = {
+        ...data,
+        memberId: key,
+        kpiScore: typeof data.kpiScore === 'number' && !Number.isNaN(data.kpiScore) ? data.kpiScore : null,
+        kpiNote: typeof data.kpiNote === 'string' ? data.kpiNote : '',
+        attendanceScore:
+          typeof data.attendanceScore === 'number' && !Number.isNaN(data.attendanceScore)
+            ? data.attendanceScore
+            : null,
+        activenessScore:
+          typeof data.activenessScore === 'number' && !Number.isNaN(data.activenessScore)
+            ? data.activenessScore
+            : null,
+        peerOverrideScore:
+          typeof data.peerOverrideScore === 'number' && !Number.isNaN(data.peerOverrideScore)
+            ? data.peerOverrideScore
+            : null,
+        individualAttachments: Array.isArray(data.individualAttachments)
+          ? data.individualAttachments
+          : [],
+        manualUnlocked: Boolean(data.manualUnlocked),
+      };
+    }
+    return map;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `periods/${periodId}/raport_inputs`);
+  }
+}
+
+export async function saveSingleRaportInput(
+  periodId: string,
+  input: Omit<RaportInput, 'updatedAt'>
+): Promise<RaportInput> {
+  const cleanPayload: Omit<RaportInput, 'updatedAt'> = {
+    memberId: input.memberId,
+    kpiScore: sanitizeScore(input.kpiScore),
+    kpiNote: typeof input.kpiNote === 'string' ? input.kpiNote : '',
+    attendanceScore: sanitizeScore(input.attendanceScore),
+    activenessScore: sanitizeScore(input.activenessScore),
+    peerOverrideScore: sanitizeScore(input.peerOverrideScore),
+    individualAttachments: sanitizeAttachments(input.individualAttachments, 'individual'),
+    manualUnlocked: Boolean(input.manualUnlocked),
+    otpHash: typeof input.otpHash === 'string' ? input.otpHash : '',
+    otpExpiresAt: typeof input.otpExpiresAt === 'number' && Number.isFinite(input.otpExpiresAt) ? input.otpExpiresAt : 0,
+    otpSentAt: typeof input.otpSentAt === 'number' && Number.isFinite(input.otpSentAt) ? input.otpSentAt : 0,
+  };
+  try {
+    await setDoc(doc(db, 'periods', periodId, 'raport_inputs', input.memberId), {
+      ...cleanPayload,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanPayload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/raport_inputs/${input.memberId}`);
+  }
+}
+
+export async function batchUpsertKpiInputs(
+  periodId: string,
+  rows: Array<{ memberId: string; kpiScore: number | null; kpiNote: string }>,
+  existingInputs: Record<string, RaportInput>
+): Promise<void> {
+  const ops: Array<(batch: WriteBatch) => void> = rows.map((r) => (batch) => {
+    const prev = existingInputs[r.memberId];
+    batch.set(doc(db, 'periods', periodId, 'raport_inputs', r.memberId), {
+      memberId: r.memberId,
+      kpiScore: sanitizeScore(r.kpiScore),
+      kpiNote: typeof r.kpiNote === 'string' ? r.kpiNote : '',
+      attendanceScore: sanitizeScore(prev?.attendanceScore),
+      activenessScore: sanitizeScore(prev?.activenessScore),
+      peerOverrideScore: sanitizeScore(prev?.peerOverrideScore),
+      individualAttachments: sanitizeAttachments(prev?.individualAttachments, 'individual'),
+      manualUnlocked: Boolean(prev?.manualUnlocked),
+      otpHash: typeof prev?.otpHash === 'string' ? prev.otpHash : '',
+      otpExpiresAt: typeof prev?.otpExpiresAt === 'number' && Number.isFinite(prev.otpExpiresAt) ? prev.otpExpiresAt : 0,
+      otpSentAt: typeof prev?.otpSentAt === 'number' && Number.isFinite(prev.otpSentAt) ? prev.otpSentAt : 0,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  try {
+    await commitBatched(ops);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/raport_inputs`);
+  }
+}
+
+export async function batchUpsertAttendanceInputs(
+  periodId: string,
+  rows: Array<{ memberId: string; attendanceScore: number | null; activenessScore: number | null }>,
+  existingInputs: Record<string, RaportInput>
+): Promise<void> {
+  const ops: Array<(batch: WriteBatch) => void> = rows.map((r) => (batch) => {
+    const prev = existingInputs[r.memberId];
+    batch.set(doc(db, 'periods', periodId, 'raport_inputs', r.memberId), {
+      memberId: r.memberId,
+      kpiScore: sanitizeScore(prev?.kpiScore),
+      kpiNote: typeof prev?.kpiNote === 'string' ? prev.kpiNote : '',
+      attendanceScore: sanitizeScore(r.attendanceScore),
+      activenessScore: sanitizeScore(r.activenessScore),
+      peerOverrideScore: sanitizeScore(prev?.peerOverrideScore),
+      individualAttachments: sanitizeAttachments(prev?.individualAttachments, 'individual'),
+      manualUnlocked: Boolean(prev?.manualUnlocked),
+      otpHash: typeof prev?.otpHash === 'string' ? prev.otpHash : '',
+      otpExpiresAt: typeof prev?.otpExpiresAt === 'number' && Number.isFinite(prev.otpExpiresAt) ? prev.otpExpiresAt : 0,
+      otpSentAt: typeof prev?.otpSentAt === 'number' && Number.isFinite(prev.otpSentAt) ? prev.otpSentAt : 0,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  try {
+    await commitBatched(ops);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/raport_inputs`);
+  }
+}
+
+// ============================================================
+// PUBLISHED RAPORT SNAPSHOTS (SINGLE-DOC GET BY codeHash FOR MEMBERS)
+// ============================================================
+
+export async function loadAllPublishedRaports(
+  periodId: string
+): Promise<Record<string, PublishedRaport>> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'periods', periodId, 'published_raports'), limit(1000))
+    );
+    const byMemberId: Record<string, PublishedRaport> = {};
+    for (const d of snap.docs) {
+      const data = d.data() as PublishedRaport;
+      if (data.memberId) {
+        byMemberId[data.memberId] = data;
+      }
+    }
+    return byMemberId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `periods/${periodId}/published_raports`);
+  }
+}
+
+/** Member fetches strictly their own published raport snapshot via SHA-256 codeHash. */
+export async function fetchMemberPublishedRaport(
+  periodId: string,
+  codeHash: string
+): Promise<PublishedRaport | null> {
+  try {
+    const snap = await getDoc(doc(db, 'periods', periodId, 'published_raports', codeHash));
+    if (!snap.exists()) return null;
+    const data = snap.data() as PublishedRaport;
+    if (data.status !== 'published') return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function publishRaportSnapshots(
+  periodId: string,
+  snapshots: Array<Omit<PublishedRaport, 'publishedAt'>>
+): Promise<void> {
+  const ops: Array<(batch: WriteBatch) => void> = snapshots.map((snap) => (batch) => {
+    batch.set(doc(db, 'periods', periodId, 'published_raports', snap.codeHash), {
+      ...snap,
+      publishedAt: serverTimestamp(),
+    });
+  });
+  try {
+    await commitBatched(ops);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/published_raports`);
+  }
+}
+
+export async function unpublishRaportSnapshot(
+  periodId: string,
+  codeHash: string
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'periods', periodId, 'published_raports', codeHash));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `periods/${periodId}/published_raports/${codeHash}`);
+  }
+}
+
+export async function setRaportManualUnlock(params: {
+  periodId: string;
+  memberId: string;
+  codeHash: string;
+  manualUnlocked: boolean;
+  existingInput?: RaportInput;
+  hasPublishedSnapshot: boolean;
+}): Promise<void> {
+  const { periodId, memberId, codeHash, manualUnlocked, existingInput, hasPublishedSnapshot } = params;
+  try {
+    await setDoc(doc(db, 'periods', periodId, 'raport_inputs', memberId), {
+      memberId,
+      kpiScore: existingInput?.kpiScore ?? null,
+      kpiNote: existingInput?.kpiNote ?? '',
+      attendanceScore: existingInput?.attendanceScore ?? null,
+      activenessScore: existingInput?.activenessScore ?? null,
+      peerOverrideScore: existingInput?.peerOverrideScore ?? null,
+      individualAttachments: existingInput?.individualAttachments ?? [],
+      manualUnlocked,
+      otpHash: existingInput?.otpHash ?? '',
+      otpExpiresAt: existingInput?.otpExpiresAt ?? 0,
+      otpSentAt: existingInput?.otpSentAt ?? 0,
+      updatedAt: serverTimestamp(),
+    });
+    if (hasPublishedSnapshot) {
+      await updateDoc(doc(db, 'periods', periodId, 'published_raports', codeHash), {
+        manualUnlocked,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}/published_raports/${codeHash}`);
+  }
+}
+
+export async function saveRaportOtpHash(params: {
+  periodId: string;
+  memberId: string;
+  codeHash: string;
+  otp: string;
+  ttlMinutes?: number;
+  existingInput?: RaportInput;
+  hasPublishedSnapshot: boolean;
+}): Promise<number> {
+  const {
+    periodId,
+    memberId,
+    codeHash,
+    otp,
+    ttlMinutes = 60 * 24, // 24 hours so member can open comfortably after email arrives
+    existingInput,
+    hasPublishedSnapshot,
+  } = params;
+  const otpHash = await hashRaportOtp(periodId, codeHash, otp);
+  const expiresAt = Date.now() + ttlMinutes * 60 * 1000;
+  const sentAt = Date.now();
+
+  try {
+    await setDoc(doc(db, 'periods', periodId, 'raport_inputs', memberId), {
+      memberId,
+      kpiScore: existingInput?.kpiScore ?? null,
+      kpiNote: existingInput?.kpiNote ?? '',
+      attendanceScore: existingInput?.attendanceScore ?? null,
+      activenessScore: existingInput?.activenessScore ?? null,
+      peerOverrideScore: existingInput?.peerOverrideScore ?? null,
+      individualAttachments: existingInput?.individualAttachments ?? [],
+      manualUnlocked: existingInput?.manualUnlocked ?? false,
+      otpHash,
+      otpExpiresAt: expiresAt,
+      otpSentAt: sentAt,
+      updatedAt: serverTimestamp(),
+    });
+    if (hasPublishedSnapshot) {
+      await updateDoc(doc(db, 'periods', periodId, 'published_raports', codeHash), {
+        otpHash,
+        otpExpiresAt: expiresAt,
+      });
+    }
+    return expiresAt;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}/raport_inputs/${memberId}`);
+  }
+}
+
+export async function verifyMemberRaportOtp(
+  periodId: string,
+  codeHash: string,
+  otpInput: string,
+  snapshot: PublishedRaport
+): Promise<boolean> {
+  if (!snapshot.otpHash) return false;
+  if (snapshot.otpExpiresAt > 0 && Date.now() > snapshot.otpExpiresAt) {
+    throw new Error('Kode OTP sudah kedaluwarsa. Minta panitia mengirim ulang kode OTP.');
+  }
+  const candidate = await hashRaportOtp(periodId, codeHash, otpInput);
+  return candidate === snapshot.otpHash;
+}

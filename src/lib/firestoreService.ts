@@ -1,0 +1,1532 @@
+import {
+  arrayRemove,
+  arrayUnion,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  type WriteBatch,
+} from 'firebase/firestore';
+import {
+  DEFAULT_OPEN_QUESTION,
+  DEFAULT_PERIOD_ID,
+  DEFAULT_PERIOD_NAME,
+  DEFAULT_QUESTION_ITEMS,
+  DEFAULT_QUESTIONS,
+  MEMBER_SESSION_KEY,
+  MEMBER_SESSION_TTL_MS,
+  PRIMARY_ADMIN_EMAIL,
+} from './constants';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import { SAMPLE_ASSIGNMENTS, SAMPLE_MEMBERS } from './sampleData';
+import type {
+  AdminDashboardData,
+  AdminMember,
+  AdminUser,
+  AssessmentResponse,
+  AssessmentScores,
+  Assignment,
+  EmailLog,
+  EmailLogStatus,
+  MemberPortal,
+  MemberSession,
+  ParsedAssignmentRow,
+  ParsedMemberRow,
+  Period,
+  PortalAssignmentItem,
+  PortalProgress,
+  QuestionItem,
+  RaterListDoc,
+  RaterListItem,
+  RelationshipRole,
+} from './types';
+import {
+  clearLoginAttempts,
+  generateRandom5DigitCode,
+  getLoginAttemptState,
+  hashMemberCode,
+  isValid5DigitCode,
+  isValidWhatsapp,
+  makeAssignmentId,
+  makeMemberId,
+  makeSafeId,
+  normalizeWhatsapp,
+  recordFailedLoginAttempt,
+  syncLegacyPeriodFields,
+} from './utils';
+
+const MAX_BATCH_OPS = 380;
+
+async function commitBatched(ops: Array<(batch: WriteBatch) => void>): Promise<void> {
+  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+    const chunk = ops.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    chunk.forEach((op) => op(batch));
+    await batch.commit();
+  }
+}
+
+// ============================================================
+// SESSION STORAGE HELPERS (NO PLAINTEXT CODE STORED)
+// ============================================================
+
+export function readMemberSession(): MemberSession | null {
+  try {
+    const raw = sessionStorage.getItem(MEMBER_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<MemberSession>;
+    if (!parsed.periodId || !parsed.codeHash || !parsed.expiresAt) return null;
+    if (Date.now() >= parsed.expiresAt) {
+      sessionStorage.removeItem(MEMBER_SESSION_KEY);
+      return null;
+    }
+    return {
+      periodId: parsed.periodId,
+      codeHash: parsed.codeHash,
+      expiresAt: parsed.expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveMemberSession(periodId: string, codeHash: string): MemberSession {
+  const session: MemberSession = {
+    periodId,
+    codeHash,
+    expiresAt: Date.now() + MEMBER_SESSION_TTL_MS,
+  };
+  try {
+    sessionStorage.setItem(MEMBER_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage error
+  }
+  return session;
+}
+
+export function clearMemberSession(): void {
+  try {
+    sessionStorage.removeItem(MEMBER_SESSION_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+// ============================================================
+// PUBLIC / MEMBER OPERATIONS (QUOTA-EFFICIENT, ZERO LIST ON PII)
+// ============================================================
+
+export async function getActivePeriodInfo(): Promise<Period | null> {
+  try {
+    const settingsSnap = await getDoc(doc(db, 'settings', 'app'));
+    const activePeriodId = settingsSnap.exists()
+      ? (settingsSnap.data().activePeriodId as string) || DEFAULT_PERIOD_ID
+      : DEFAULT_PERIOD_ID;
+
+    const periodSnap = await getDoc(doc(db, 'periods', activePeriodId));
+    if (!periodSnap.exists()) return null;
+    return periodSnap.data() as Period;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'settings/app');
+  }
+}
+
+export interface MemberPortalBundle {
+  period: Period;
+  portal: MemberPortal;
+  submittedIds: string[];
+  session: MemberSession;
+}
+
+export async function fetchMemberBundle(
+  periodId: string,
+  codeHash: string
+): Promise<{ period: Period; portal: MemberPortal; submittedIds: string[] } | null> {
+  try {
+    const [periodSnap, portalSnap, progressSnap] = await Promise.all([
+      getDoc(doc(db, 'periods', periodId)),
+      getDoc(doc(db, 'periods', periodId, 'member_portals', codeHash)),
+      getDoc(doc(db, 'periods', periodId, 'portal_progress', codeHash)),
+    ]);
+
+    if (!periodSnap.exists() || !portalSnap.exists()) return null;
+
+    const period = periodSnap.data() as Period;
+    const portal = portalSnap.data() as MemberPortal;
+    const progress = progressSnap.exists() ? (progressSnap.data() as PortalProgress) : { submittedIds: [] };
+
+    return {
+      period,
+      portal,
+      submittedIds: Array.isArray(progress.submittedIds) ? progress.submittedIds : [],
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `periods/${periodId}/member_portals/${codeHash}`);
+  }
+}
+
+export async function loginMemberWithCode(rawCode: string): Promise<MemberPortalBundle> {
+  const lockState = getLoginAttemptState();
+  if (lockState.lockUntil > Date.now()) {
+    throw new Error('Terlalu banyak percobaan kode salah. Silakan tunggu hingga jeda selesai.');
+  }
+
+  const code = rawCode.trim();
+  if (!isValid5DigitCode(code)) {
+    throw new Error('Masukkan tepat 5 digit angka (angka 0 di depan tetap ditulis).');
+  }
+
+  const period = await getActivePeriodInfo();
+  if (!period) {
+    throw new Error('Periode penilaian belum disiapkan oleh panitia. Silakan hubungi tim S&R.');
+  }
+
+  const codeHash = await hashMemberCode(period.id, code);
+  const bundle = await fetchMemberBundle(period.id, codeHash);
+
+  if (!bundle) {
+    recordFailedLoginAttempt();
+    throw new Error('Kode tidak ditemukan. Periksa kembali 5 digit kode unik Anda.');
+  }
+
+  if (!bundle.portal.active) {
+    throw new Error('Akun Anda sedang dinonaktifkan pada periode ini. Hubungi panitia S&R.');
+  }
+
+  clearLoginAttempts();
+  const session = saveMemberSession(period.id, codeHash);
+  return { ...bundle, session };
+}
+
+export async function submitMemberAssessment(params: {
+  periodId: string;
+  codeHash: string;
+  portal: MemberPortal;
+  assignment: PortalAssignmentItem;
+  answers: Record<string, number | string>;
+  comment: string;
+}): Promise<void> {
+  const { periodId, codeHash, portal, assignment, answers, comment } = params;
+  const responseRef = doc(db, 'periods', periodId, 'responses', assignment.assignmentId);
+  const progressRef = doc(db, 'periods', periodId, 'portal_progress', codeHash);
+  const ratingStatusRef = doc(db, 'periods', periodId, 'rating_status', assignment.assignmentId);
+
+  const sanitizedAnswers: Record<string, number | string> = {};
+  for (const [k, v] of Object.entries(answers)) {
+    if (typeof v === 'number') sanitizedAnswers[k] = Math.trunc(v);
+    else if (typeof v === 'string') sanitizedAnswers[k] = v.trim();
+  }
+
+  const payload: Record<string, unknown> = {
+    assignmentId: assignment.assignmentId,
+    evaluatorId: portal.evaluatorId,
+    evaluateeId: assignment.evaluateeId,
+    relationship: assignment.relationship,
+    codeHash,
+    answers: sanitizedAnswers,
+    comment: comment.trim().slice(0, 5000),
+    submittedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(responseRef, payload);
+    batch.update(progressRef, {
+      submittedIds: arrayUnion(assignment.assignmentId),
+      updatedAt: serverTimestamp(),
+    });
+    // Store ONLY completion flag without timestamp so submission time cannot be inferred
+    batch.set(ratingStatusRef, { completed: true });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/responses/${assignment.assignmentId}`);
+  }
+}
+
+// ============================================================
+// ADMIN AUTH & REGISTRY
+// ============================================================
+
+export async function checkEmailIsAdmin(email: string | null | undefined): Promise<boolean> {
+  if (!email) return false;
+  const lower = email.trim().toLowerCase();
+  if (lower === PRIMARY_ADMIN_EMAIL.toLowerCase()) return true;
+  try {
+    const snap = await getDoc(doc(db, 'admins', lower));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function listAdminUsers(): Promise<AdminUser[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'admins'), limit(100)));
+    return snap.docs.map((d) => d.data() as AdminUser);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'admins');
+  }
+}
+
+export async function addAdminUser(email: string, addedBy: string): Promise<void> {
+  const lower = email.trim().toLowerCase();
+  try {
+    await setDoc(doc(db, 'admins', lower), {
+      email: lower,
+      addedBy,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `admins/${lower}`);
+  }
+}
+
+export async function removeAdminUser(email: string): Promise<void> {
+  const lower = email.trim().toLowerCase();
+  try {
+    await deleteDoc(doc(db, 'admins', lower));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `admins/${lower}`);
+  }
+}
+
+// ============================================================
+// ADMIN PERIOD MANAGEMENT
+// ============================================================
+
+export async function listPeriods(): Promise<{ periods: Period[]; activePeriodId: string | null }> {
+  try {
+    const [settingsSnap, periodsSnap] = await Promise.all([
+      getDoc(doc(db, 'settings', 'app')),
+      getDocs(query(collection(db, 'periods'), limit(50))),
+    ]);
+
+    const periods = periodsSnap.docs
+      .map((d) => d.data() as Period)
+      .sort((a, b) => {
+        const at = a.createdAt?.toMillis?.() ?? 0;
+        const bt = b.createdAt?.toMillis?.() ?? 0;
+        return bt - at;
+      });
+
+    const activePeriodId = settingsSnap.exists()
+      ? (settingsSnap.data().activePeriodId as string) || null
+      : periods[0]?.id ?? null;
+
+    return { periods, activePeriodId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'periods');
+  }
+}
+
+export async function ensureInitialPeriod(): Promise<Period> {
+  const { periods } = await listPeriods();
+  if (periods.length > 0) return periods[0];
+
+  return createPeriod({
+    id: DEFAULT_PERIOD_ID,
+    name: DEFAULT_PERIOD_NAME,
+    deadline: '',
+    isOpen: true,
+    setAsActive: true,
+  });
+}
+
+export async function createPeriod(params: {
+  id?: string;
+  name: string;
+  deadline: string;
+  isOpen: boolean;
+  questions?: string[];
+  questionItems?: QuestionItem[];
+  openQuestion?: string;
+  setAsActive?: boolean;
+  cloneMembersFromPeriodId?: string;
+}): Promise<Period> {
+  const safeId = params.id ? makeSafeId('', params.id).replace(/^-+/, '') : makeSafeId('periode', `${params.name}-${Date.now().toString(36)}`);
+  const questionItems =
+    params.questionItems && params.questionItems.length > 0
+      ? params.questionItems
+      : DEFAULT_QUESTION_ITEMS.map((i) => ({ ...i }));
+  const synced = syncLegacyPeriodFields(questionItems);
+  const questions = params.questions ?? synced.questions;
+  const openQuestion = params.openQuestion !== undefined ? params.openQuestion.trim() : synced.openQuestion;
+
+  try {
+    await setDoc(doc(db, 'periods', safeId), {
+      id: safeId,
+      name: params.name.trim(),
+      isOpen: params.isOpen,
+      deadline: params.deadline.trim(),
+      questions,
+      questionItems,
+      openQuestion,
+      memberCount: 0,
+      assignmentCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (params.setAsActive !== false) {
+      await setDoc(doc(db, 'settings', 'app'), {
+        activePeriodId: safeId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (params.cloneMembersFromPeriodId) {
+      const oldMembersSnap = await getDocs(
+        query(collection(db, 'periods', params.cloneMembersFromPeriodId, 'admin_members'), limit(500))
+      );
+      const oldMembers = oldMembersSnap.docs.map((d) => d.data() as AdminMember);
+      const clonedMembers: AdminMember[] = [];
+      const usedCodes = new Set<string>();
+      const ops: Array<(batch: WriteBatch) => void> = [];
+
+      for (const m of oldMembers) {
+        const newCode = generateRandom5DigitCode(usedCodes);
+        usedCodes.add(newCode);
+        const newHash = await hashMemberCode(safeId, newCode);
+        const nextMember: AdminMember = {
+          ...m,
+          code: newCode,
+          codeHash: newHash,
+        };
+        clonedMembers.push(nextMember);
+        ops.push((batch) => {
+          batch.set(doc(db, 'periods', safeId, 'admin_members', m.id), {
+            id: m.id,
+            code: newCode,
+            codeHash: newHash,
+            name: m.name,
+            role: m.role,
+            department: m.department,
+            division: m.division,
+            email: m.email,
+            whatsapp: m.whatsapp ?? '',
+            active: m.active,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+      }
+
+      if (ops.length > 0) {
+        await commitBatched(ops);
+        await syncPortalsForPeriod(safeId, clonedMembers, [], []);
+        await updateDoc(doc(db, 'periods', safeId), {
+          memberCount: clonedMembers.length,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    const snap = await getDoc(doc(db, 'periods', safeId));
+    return snap.data() as Period;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `periods/${safeId}`);
+  }
+}
+
+export async function setActivePeriodId(periodId: string): Promise<void> {
+  try {
+    await setDoc(doc(db, 'settings', 'app'), {
+      activePeriodId: periodId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'settings/app');
+  }
+}
+
+export async function updatePeriodSettings(
+  periodId: string,
+  patch: Partial<
+    Pick<
+      Period,
+      | 'name'
+      | 'isOpen'
+      | 'deadline'
+      | 'questions'
+      | 'questionItems'
+      | 'openQuestion'
+      | 'allowMemberSeeRaters'
+      | 'raterReminderTemplate'
+    >
+  >
+): Promise<void> {
+  try {
+    const periodRef = doc(db, 'periods', periodId);
+    const currentSnap = await getDoc(periodRef);
+    if (!currentSnap.exists()) throw new Error('Periode tidak ditemukan.');
+    const current = currentSnap.data() as Period;
+
+    const nextQuestionItems = patch.questionItems !== undefined ? patch.questionItems : current.questionItems;
+    let nextQuestions = patch.questions !== undefined ? patch.questions : current.questions;
+    let nextOpenQuestion = patch.openQuestion !== undefined ? patch.openQuestion.trim() : current.openQuestion;
+
+    if (patch.questionItems !== undefined) {
+      const synced = syncLegacyPeriodFields(patch.questionItems);
+      nextQuestions = synced.questions;
+      nextOpenQuestion = synced.openQuestion;
+    }
+
+    const nextAllowRaters =
+      patch.allowMemberSeeRaters !== undefined
+        ? patch.allowMemberSeeRaters
+        : current.allowMemberSeeRaters;
+    const nextRaterTemplate =
+      patch.raterReminderTemplate !== undefined
+        ? patch.raterReminderTemplate.trim().slice(0, 600)
+        : current.raterReminderTemplate;
+
+    const payload: Record<string, unknown> = {
+      id: current.id,
+      name: patch.name !== undefined ? patch.name.trim() : current.name,
+      isOpen: patch.isOpen !== undefined ? patch.isOpen : current.isOpen,
+      deadline: patch.deadline !== undefined ? patch.deadline.trim() : current.deadline,
+      questions: nextQuestions,
+      openQuestion: nextOpenQuestion,
+      memberCount: current.memberCount,
+      assignmentCount: current.assignmentCount,
+      createdAt: current.createdAt,
+      updatedAt: serverTimestamp(),
+    };
+    if (nextQuestionItems !== undefined) {
+      payload.questionItems = nextQuestionItems;
+    }
+    if (nextAllowRaters !== undefined) {
+      payload.allowMemberSeeRaters = Boolean(nextAllowRaters);
+    }
+    if (nextRaterTemplate !== undefined) {
+      payload.raterReminderTemplate = nextRaterTemplate;
+    }
+    await setDoc(periodRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `periods/${periodId}`);
+  }
+}
+
+// ============================================================
+// ADMIN DASHBOARD LOADING & PORTAL SYNC
+// ============================================================
+
+export async function loadAdminDashboardData(periodId: string): Promise<AdminDashboardData> {
+  try {
+    const [periodSnap, membersSnap, assignmentsSnap, responsesSnap, emailLogsSnap] = await Promise.all([
+      getDoc(doc(db, 'periods', periodId)),
+      getDocs(query(collection(db, 'periods', periodId, 'admin_members'), limit(1000))),
+      getDocs(query(collection(db, 'periods', periodId, 'assignments'), limit(5000))),
+      getDocs(query(collection(db, 'periods', periodId, 'responses'), limit(5000))),
+      getDocs(query(collection(db, 'periods', periodId, 'email_logs'), limit(1000))),
+    ]);
+
+    if (!periodSnap.exists()) {
+      throw new Error('Periode tidak ditemukan.');
+    }
+
+    const members = membersSnap.docs
+      .map((d) => d.data() as AdminMember)
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+
+    const assignments = assignmentsSnap.docs
+      .map((d) => d.data() as Assignment)
+      .sort((a, b) => a.evaluatorName.localeCompare(b.evaluatorName, 'id'));
+
+    const responses = responsesSnap.docs.map((d) => d.data() as AssessmentResponse);
+
+    const emailLogs: Record<string, EmailLog> = {};
+    for (const d of emailLogsSnap.docs) {
+      const log = d.data() as EmailLog;
+      emailLogs[log.memberId] = log;
+    }
+
+    return {
+      period: periodSnap.data() as Period,
+      members,
+      assignments,
+      responses,
+      emailLogs,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `periods/${periodId}`);
+  }
+}
+
+export async function syncPortalsForPeriod(
+  periodId: string,
+  members: AdminMember[],
+  assignments: Assignment[],
+  responses: AssessmentResponse[],
+  staleCodeHashesToDelete: string[] = []
+): Promise<void> {
+  const memberById = new Map<string, AdminMember>();
+  members.forEach((m) => memberById.set(m.id, m));
+
+  const assignmentsByEvaluator = new Map<string, PortalAssignmentItem[]>();
+  for (const asg of assignments) {
+    const evaluatee = memberById.get(asg.evaluateeId);
+    if (!evaluatee) continue;
+    const list = assignmentsByEvaluator.get(asg.evaluatorId) ?? [];
+    list.push({
+      assignmentId: asg.id,
+      evaluateeId: evaluatee.id,
+      evaluateeName: evaluatee.name,
+      evaluateeRole: evaluatee.role,
+      evaluateeDept: evaluatee.department,
+      evaluateeDivision: evaluatee.division,
+      relationship: asg.relationship,
+    });
+    assignmentsByEvaluator.set(asg.evaluatorId, list);
+  }
+
+  const ratersByEvaluatee = new Map<string, RaterListItem[]>();
+  for (const asg of assignments) {
+    const evaluator = memberById.get(asg.evaluatorId);
+    const evaluatee = memberById.get(asg.evaluateeId);
+    if (!evaluator || !evaluatee) continue;
+    const rawWa = normalizeWhatsapp(evaluator.whatsapp);
+    const list = ratersByEvaluatee.get(asg.evaluateeId) ?? [];
+    list.push({
+      assignmentId: asg.id,
+      name: evaluator.name,
+      whatsapp: isValidWhatsapp(rawWa) ? rawWa : '',
+    });
+    ratersByEvaluatee.set(asg.evaluateeId, list);
+  }
+
+  const submittedByEvaluator = new Map<string, string[]>();
+  for (const resp of responses) {
+    const list = submittedByEvaluator.get(resp.evaluatorId) ?? [];
+    list.push(resp.assignmentId);
+    submittedByEvaluator.set(resp.evaluatorId, list);
+  }
+
+  const validHashes = new Set(members.map((m) => m.codeHash));
+  const ops: Array<(batch: WriteBatch) => void> = [];
+
+  for (const oldHash of staleCodeHashesToDelete) {
+    if (!validHashes.has(oldHash)) {
+      ops.push((batch) => {
+        batch.delete(doc(db, 'periods', periodId, 'member_portals', oldHash));
+        batch.delete(doc(db, 'periods', periodId, 'portal_progress', oldHash));
+        batch.delete(doc(db, 'periods', periodId, 'rater_lists', oldHash));
+      });
+    }
+  }
+
+  for (const m of members) {
+    const peerList = (assignmentsByEvaluator.get(m.id) ?? []).sort((a, b) =>
+      a.evaluateeName.localeCompare(b.evaluateeName, 'id')
+    );
+    const allowedIds = peerList.map((p) => p.assignmentId);
+    const submittedIds = Array.from(
+      new Set((submittedByEvaluator.get(m.id) ?? []).filter((id) => allowedIds.includes(id)))
+    );
+    const raterList = (ratersByEvaluatee.get(m.id) ?? []).sort((a, b) =>
+      a.name.localeCompare(b.name, 'id')
+    );
+
+    const portalRef = doc(db, 'periods', periodId, 'member_portals', m.codeHash);
+    const progressRef = doc(db, 'periods', periodId, 'portal_progress', m.codeHash);
+    const raterListRef = doc(db, 'periods', periodId, 'rater_lists', m.codeHash);
+
+    const ownWaRaw = normalizeWhatsapp(m.whatsapp);
+    const ownWa = isValidWhatsapp(ownWaRaw) ? ownWaRaw : '';
+
+    ops.push((batch) => {
+      batch.set(portalRef, {
+        evaluatorId: m.id,
+        evaluatorName: m.name,
+        role: m.role,
+        department: m.department,
+        division: m.division,
+        ...(ownWa ? { whatsapp: ownWa } : {}),
+        active: m.active,
+        allowedAssignmentIds: allowedIds,
+        assignments: peerList,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(progressRef, {
+        submittedIds,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(raterListRef, {
+        raters: raterList,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  }
+
+  await commitBatched(ops);
+}
+
+async function updatePeriodCounts(periodId: string, memberCount: number, assignmentCount: number): Promise<void> {
+  const ref = doc(db, 'periods', periodId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  const current = snap.data() as Period;
+  const payload: Record<string, unknown> = {
+    id: current.id,
+    name: current.name,
+    isOpen: current.isOpen,
+    deadline: current.deadline,
+    questions: current.questions,
+    openQuestion: current.openQuestion,
+    memberCount,
+    assignmentCount,
+    createdAt: current.createdAt,
+    updatedAt: serverTimestamp(),
+  };
+  if (current.questionItems !== undefined) {
+    payload.questionItems = current.questionItems;
+  }
+  if (current.allowMemberSeeRaters !== undefined) {
+    payload.allowMemberSeeRaters = current.allowMemberSeeRaters;
+  }
+  if (current.raterReminderTemplate !== undefined) {
+    payload.raterReminderTemplate = current.raterReminderTemplate;
+  }
+  await setDoc(ref, payload);
+}
+
+// ============================================================
+// ADMIN CSV IMPORT (MEMBERS & ASSIGNMENTS)
+// ============================================================
+
+export async function importMembersFromPreview(params: {
+  periodId: string;
+  rows: ParsedMemberRow[];
+  existingMembers: AdminMember[];
+  existingAssignments: Assignment[];
+  existingResponses: AssessmentResponse[];
+  replaceExisting: boolean;
+}): Promise<void> {
+  const { periodId, rows, existingMembers, existingAssignments, existingResponses, replaceExisting } = params;
+  const validRows = rows.filter((r) => r.errors.length === 0);
+  const existingById = new Map<string, AdminMember>();
+  for (const m of existingMembers) {
+    existingById.set(m.id, m);
+  }
+
+  const incomingById = new Map<string, AdminMember>();
+  for (const row of validRows) {
+    const id = await makeMemberId(row.nama, row.email || row.kode);
+    const codeHash = await hashMemberCode(periodId, row.kode);
+    const existing = existingById.get(id);
+    const normalizedWa = normalizeWhatsapp(row.whatsapp);
+    incomingById.set(id, {
+      id,
+      code: row.kode,
+      codeHash,
+      name: row.nama,
+      role: row.jabatan,
+      department: row.departemen,
+      division: row.divisi,
+      email: row.email,
+      whatsapp: isValidWhatsapp(normalizedWa) ? normalizedWa : '',
+      active: true,
+      createdAt: existing?.createdAt,
+    });
+  }
+
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  const staleHashes: string[] = [];
+
+  if (replaceExisting) {
+    for (const old of existingMembers) {
+      staleHashes.push(old.codeHash);
+      // Do not queue a delete for an ID that is immediately overwritten below
+      // to avoid delete+set rule mismatches across chunked batches.
+      if (!incomingById.has(old.id)) {
+        ops.push((batch) => {
+          batch.delete(doc(db, 'periods', periodId, 'admin_members', old.id));
+        });
+      }
+    }
+  } else {
+    for (const [id, incomingMember] of incomingById.entries()) {
+      const old = existingById.get(id);
+      if (old && old.codeHash !== incomingMember.codeHash) {
+        staleHashes.push(old.codeHash);
+      }
+    }
+  }
+
+  const nextMap = new Map<string, AdminMember>();
+  if (!replaceExisting) {
+    for (const old of existingMembers) {
+      nextMap.set(old.id, old);
+    }
+  }
+  for (const memberObj of incomingById.values()) {
+    nextMap.set(memberObj.id, memberObj);
+    ops.push((batch) => {
+      batch.set(doc(db, 'periods', periodId, 'admin_members', memberObj.id), {
+        id: memberObj.id,
+        code: memberObj.code,
+        codeHash: memberObj.codeHash,
+        name: memberObj.name,
+        role: memberObj.role,
+        department: memberObj.department,
+        division: memberObj.division,
+        email: memberObj.email,
+        whatsapp: memberObj.whatsapp ?? '',
+        active: true,
+        createdAt: existingById.get(memberObj.id)?.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  }
+
+  const nextMembers = Array.from(nextMap.values());
+
+  try {
+    await commitBatched(ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/admin_members`);
+  }
+
+  const nextAssignments = replaceExisting ? [] : existingAssignments;
+  if (replaceExisting && existingAssignments.length > 0) {
+    try {
+      await commitBatched(
+        existingAssignments.map((a) => (batch) => {
+          batch.delete(doc(db, 'periods', periodId, 'assignments', a.id));
+        })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}/assignments`);
+    }
+  }
+
+  try {
+    await syncPortalsForPeriod(periodId, nextMembers, nextAssignments, existingResponses, staleHashes);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/member_portals`);
+  }
+
+  try {
+    await updatePeriodCounts(periodId, nextMembers.length, nextAssignments.length);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `periods/${periodId}`);
+  }
+}
+
+export async function importAssignmentsFromPreview(params: {
+  periodId: string;
+  rows: ParsedAssignmentRow[];
+  members: AdminMember[];
+  existingAssignments: Assignment[];
+  existingResponses: AssessmentResponse[];
+  replaceExisting: boolean;
+}): Promise<void> {
+  const { periodId, rows, members, existingAssignments, existingResponses, replaceExisting } = params;
+  const validRows = rows.filter((r) => r.errors.length === 0 && r.evaluatorId && r.evaluateeId && r.normalizedRole);
+
+  const memberById = new Map<string, AdminMember>();
+  members.forEach((m) => memberById.set(m.id, m));
+
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  const nextMap = new Map<string, Assignment>();
+
+  if (replaceExisting) {
+    for (const old of existingAssignments) {
+      ops.push((batch) => {
+        batch.delete(doc(db, 'periods', periodId, 'assignments', old.id));
+      });
+    }
+  } else {
+    for (const old of existingAssignments) {
+      nextMap.set(old.id, old);
+    }
+  }
+
+  for (const row of validRows) {
+    const evaluator = memberById.get(row.evaluatorId!);
+    const evaluatee = memberById.get(row.evaluateeId!);
+    if (!evaluator || !evaluatee) continue;
+    const id = await makeAssignmentId(evaluator.id, evaluatee.id);
+    const asg: Assignment = {
+      id,
+      evaluatorId: evaluator.id,
+      evaluatorName: evaluator.name,
+      evaluateeId: evaluatee.id,
+      evaluateeName: evaluatee.name,
+      relationship: row.normalizedRole!,
+    };
+    nextMap.set(id, asg);
+    ops.push((batch) => {
+      batch.set(doc(db, 'periods', periodId, 'assignments', id), {
+        id,
+        evaluatorId: asg.evaluatorId,
+        evaluatorName: asg.evaluatorName,
+        evaluateeId: asg.evaluateeId,
+        evaluateeName: asg.evaluateeName,
+        relationship: asg.relationship,
+        createdAt: serverTimestamp(),
+      });
+    });
+  }
+
+  const nextAssignments = Array.from(nextMap.values());
+
+  try {
+    await commitBatched(ops);
+    await syncPortalsForPeriod(periodId, members, nextAssignments, existingResponses);
+    await updatePeriodCounts(periodId, members.length, nextAssignments.length);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/assignments`);
+  }
+}
+
+// ============================================================
+// ADMIN CRUD: MEMBERS, ASSIGNMENTS, CODES, RESET RESPONSE
+// ============================================================
+
+export async function saveMember(params: {
+  periodId: string;
+  member: {
+    id?: string;
+    code: string;
+    name: string;
+    role: string;
+    department: string;
+    division: string;
+    email: string;
+    whatsapp?: string;
+    active: boolean;
+  };
+  allMembers: AdminMember[];
+  allAssignments: Assignment[];
+  allResponses: AssessmentResponse[];
+}): Promise<void> {
+  const { periodId, member, allMembers, allAssignments, allResponses } = params;
+  const cleanCode = member.code.trim();
+  if (!isValid5DigitCode(cleanCode)) {
+    throw new Error('Kode harus tepat 5 digit angka.');
+  }
+  const conflict = allMembers.find((m) => m.code === cleanCode && m.id !== member.id);
+  if (conflict) {
+    throw new Error(`Kode ${cleanCode} sudah dipakai oleh ${conflict.name}.`);
+  }
+
+  const rawWa = member.whatsapp?.trim() ?? '';
+  const cleanWa = normalizeWhatsapp(rawWa);
+  if (rawWa && !isValidWhatsapp(cleanWa)) {
+    throw new Error('Format nomor WhatsApp tidak valid. Contoh: 081234567890 atau 6281234567890.');
+  }
+
+  const id = member.id || (await makeMemberId(member.name, member.email || cleanCode));
+  const existing = allMembers.find((m) => m.id === id);
+  const codeHash = await hashMemberCode(periodId, cleanCode);
+  const staleHashes = existing && existing.codeHash !== codeHash ? [existing.codeHash] : [];
+
+  try {
+    const memberRef = doc(db, 'periods', periodId, 'admin_members', id);
+    await setDoc(memberRef, {
+      id,
+      code: cleanCode,
+      codeHash,
+      name: member.name.trim(),
+      role: member.role.trim(),
+      department: member.department.trim(),
+      division: member.division.trim(),
+      email: member.email.trim(),
+      whatsapp: cleanWa,
+      active: member.active,
+      createdAt: existing?.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const updatedMember: AdminMember = {
+      id,
+      code: cleanCode,
+      codeHash,
+      name: member.name.trim(),
+      role: member.role.trim(),
+      department: member.department.trim(),
+      division: member.division.trim(),
+      email: member.email.trim(),
+      whatsapp: cleanWa,
+      active: member.active,
+      createdAt: existing?.createdAt,
+    };
+
+    const nextMembers = existing
+      ? allMembers.map((m) => (m.id === id ? updatedMember : m))
+      : [...allMembers, updatedMember];
+
+    await syncPortalsForPeriod(periodId, nextMembers, allAssignments, allResponses, staleHashes);
+    await updatePeriodCounts(periodId, nextMembers.length, allAssignments.length);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/admin_members/${id}`);
+  }
+}
+
+export async function regenerateSingleMemberCode(params: {
+  periodId: string;
+  targetMember: AdminMember;
+  allMembers: AdminMember[];
+  allAssignments: Assignment[];
+  allResponses: AssessmentResponse[];
+}): Promise<string> {
+  const { periodId, targetMember, allMembers, allAssignments, allResponses } = params;
+  const used = new Set(allMembers.map((m) => m.code));
+  const newCode = generateRandom5DigitCode(used);
+  await saveMember({
+    periodId,
+    member: {
+      id: targetMember.id,
+      code: newCode,
+      name: targetMember.name,
+      role: targetMember.role,
+      department: targetMember.department,
+      division: targetMember.division,
+      email: targetMember.email,
+      whatsapp: targetMember.whatsapp ?? '',
+      active: targetMember.active,
+    },
+    allMembers,
+    allAssignments,
+    allResponses,
+  });
+  // Clear email log so admin can immediately re-send the newly regenerated code
+  try {
+    await deleteDoc(doc(db, 'periods', periodId, 'email_logs', targetMember.id));
+  } catch {
+    // Ignore if log did not exist
+  }
+  return newCode;
+}
+
+export async function regenerateAllMemberCodes(params: {
+  periodId: string;
+  allMembers: AdminMember[];
+  allAssignments: Assignment[];
+  allResponses: AssessmentResponse[];
+}): Promise<void> {
+  const { periodId, allMembers, allAssignments, allResponses } = params;
+  const usedCodes = new Set<string>();
+  const staleHashes = allMembers.map((m) => m.codeHash);
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  const nextMembers: AdminMember[] = [];
+
+  for (const m of allMembers) {
+    const newCode = generateRandom5DigitCode(usedCodes);
+    usedCodes.add(newCode);
+    const newHash = await hashMemberCode(periodId, newCode);
+    const updated: AdminMember = { ...m, code: newCode, codeHash: newHash };
+    nextMembers.push(updated);
+
+    ops.push((batch) => {
+      batch.set(doc(db, 'periods', periodId, 'admin_members', m.id), {
+        id: m.id,
+        code: newCode,
+        codeHash: newHash,
+        name: m.name,
+        role: m.role,
+        department: m.department,
+        division: m.division,
+        email: m.email,
+        whatsapp: m.whatsapp ?? '',
+        active: m.active,
+        createdAt: m.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.delete(doc(db, 'periods', periodId, 'email_logs', m.id));
+    });
+  }
+
+  try {
+    await commitBatched(ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/admin_members`);
+  }
+  try {
+    await syncPortalsForPeriod(periodId, nextMembers, allAssignments, allResponses, staleHashes);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/member_portals`);
+  }
+}
+
+export async function saveEmailLog(params: {
+  periodId: string;
+  memberId: string;
+  status: EmailLogStatus;
+  sentTo: string;
+  error?: string;
+}): Promise<void> {
+  const { periodId, memberId, status, sentTo, error = '' } = params;
+  try {
+    await setDoc(doc(db, 'periods', periodId, 'email_logs', memberId), {
+      memberId,
+      status,
+      sentTo: sentTo.slice(0, 200),
+      error: error.slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/email_logs/${memberId}`);
+  }
+}
+
+export async function deleteSingleMember(params: {
+  periodId: string;
+  targetMember: AdminMember;
+  allMembers: AdminMember[];
+  allAssignments: Assignment[];
+  allResponses: AssessmentResponse[];
+}): Promise<void> {
+  const { periodId, targetMember, allMembers, allAssignments, allResponses } = params;
+  const affectedAssignments = allAssignments.filter(
+    (a) => a.evaluatorId === targetMember.id || a.evaluateeId === targetMember.id
+  );
+  const affectedIds = new Set(affectedAssignments.map((a) => a.id));
+  const ops: Array<(batch: WriteBatch) => void> = [];
+
+  ops.push((batch) => {
+    batch.delete(doc(db, 'periods', periodId, 'admin_members', targetMember.id));
+    batch.delete(doc(db, 'periods', periodId, 'email_logs', targetMember.id));
+    batch.delete(doc(db, 'periods', periodId, 'raport_inputs', targetMember.id));
+    batch.delete(doc(db, 'periods', periodId, 'published_raports', targetMember.codeHash));
+    batch.delete(doc(db, 'periods', periodId, 'rater_lists', targetMember.codeHash));
+  });
+  for (const asg of affectedAssignments) {
+    ops.push((batch) => {
+      batch.delete(doc(db, 'periods', periodId, 'assignments', asg.id));
+      batch.delete(doc(db, 'periods', periodId, 'rating_status', asg.id));
+    });
+  }
+  for (const resp of allResponses) {
+    if (affectedIds.has(resp.assignmentId)) {
+      ops.push((batch) => {
+        batch.delete(doc(db, 'periods', periodId, 'responses', resp.assignmentId));
+      });
+    }
+  }
+
+  try {
+    await commitBatched(ops);
+    const nextMembers = allMembers.filter((m) => m.id !== targetMember.id);
+    const nextAssignments = allAssignments.filter((a) => !affectedIds.has(a.id));
+    const nextResponses = allResponses.filter((r) => !affectedIds.has(r.assignmentId));
+    await syncPortalsForPeriod(periodId, nextMembers, nextAssignments, nextResponses, [targetMember.codeHash]);
+    await updatePeriodCounts(periodId, nextMembers.length, nextAssignments.length);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}/admin_members/${targetMember.id}`);
+  }
+}
+
+export async function resetAllPeriodData(periodId: string): Promise<void> {
+  const subcollections = [
+    'admin_members',
+    'assignments',
+    'member_portals',
+    'portal_progress',
+    'rater_lists',
+    'rating_status',
+    'responses',
+    'email_logs',
+    'raport_config',
+    'raport_inputs',
+    'published_raports',
+  ] as const;
+
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  for (const sub of subcollections) {
+    try {
+      const snap = await getDocs(query(collection(db, 'periods', periodId, sub), limit(5000)));
+      for (const d of snap.docs) {
+        const ref = d.ref;
+        ops.push((batch) => {
+          batch.delete(ref);
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `periods/${periodId}/${sub}`);
+    }
+  }
+
+  try {
+    if (ops.length > 0) {
+      await commitBatched(ops);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}`);
+  }
+
+  try {
+    await updatePeriodCounts(periodId, 0, 0);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `periods/${periodId}`);
+  }
+}
+
+export async function deleteSinglePeriodCompletely(periodId: string): Promise<void> {
+  await resetAllPeriodData(periodId);
+  try {
+    await deleteDoc(doc(db, 'periods', periodId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}`);
+  }
+}
+
+export async function resetEverythingToZero(): Promise<void> {
+  const subcollections = [
+    'admin_members',
+    'assignments',
+    'member_portals',
+    'portal_progress',
+    'rater_lists',
+    'rating_status',
+    'responses',
+    'email_logs',
+    'raport_config',
+    'raport_inputs',
+    'published_raports',
+  ] as const;
+
+  let periodsDocs: Awaited<ReturnType<typeof getDocs>>['docs'];
+  try {
+    const periodsSnap = await getDocs(query(collection(db, 'periods'), limit(200)));
+    periodsDocs = periodsSnap.docs;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'periods');
+  }
+
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  for (const pDoc of periodsDocs) {
+    for (const sub of subcollections) {
+      try {
+        const snap = await getDocs(query(collection(db, 'periods', pDoc.id, sub), limit(5000)));
+        for (const d of snap.docs) {
+          const ref = d.ref;
+          ops.push((batch) => {
+            batch.delete(ref);
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, `periods/${pDoc.id}/${sub}`);
+      }
+    }
+    const pRef = pDoc.ref;
+    ops.push((batch) => {
+      batch.delete(pRef);
+    });
+  }
+
+  try {
+    if (ops.length > 0) {
+      await commitBatched(ops);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'periods');
+  }
+
+  try {
+    await deleteDoc(doc(db, 'settings', 'app'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'settings/app');
+  }
+}
+
+export async function addOrUpdateAssignment(params: {
+  periodId: string;
+  evaluator: AdminMember;
+  evaluatee: AdminMember;
+  relationship: RelationshipRole;
+  allMembers: AdminMember[];
+  allAssignments: Assignment[];
+  allResponses: AssessmentResponse[];
+}): Promise<void> {
+  const { periodId, evaluator, evaluatee, relationship, allMembers, allAssignments, allResponses } = params;
+  if (evaluator.id === evaluatee.id) {
+    throw new Error('Penilai tidak boleh menilai diri sendiri.');
+  }
+  const id = await makeAssignmentId(evaluator.id, evaluatee.id);
+  const existing = allAssignments.find((a) => a.id === id);
+
+  try {
+    await setDoc(doc(db, 'periods', periodId, 'assignments', id), {
+      id,
+      evaluatorId: evaluator.id,
+      evaluatorName: evaluator.name,
+      evaluateeId: evaluatee.id,
+      evaluateeName: evaluatee.name,
+      relationship,
+      createdAt: existing?.createdAt ?? serverTimestamp(),
+    });
+
+    const nextObj: Assignment = {
+      id,
+      evaluatorId: evaluator.id,
+      evaluatorName: evaluator.name,
+      evaluateeId: evaluatee.id,
+      evaluateeName: evaluatee.name,
+      relationship,
+      createdAt: existing?.createdAt,
+    };
+
+    const nextAssignments = existing
+      ? allAssignments.map((a) => (a.id === id ? nextObj : a))
+      : [...allAssignments, nextObj];
+
+    await syncPortalsForPeriod(periodId, allMembers, nextAssignments, allResponses);
+    await updatePeriodCounts(periodId, allMembers.length, nextAssignments.length);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/assignments/${id}`);
+  }
+}
+
+export async function removeAssignment(params: {
+  periodId: string;
+  assignmentId: string;
+  allMembers: AdminMember[];
+  allAssignments: Assignment[];
+  allResponses: AssessmentResponse[];
+}): Promise<void> {
+  const { periodId, assignmentId, allMembers, allAssignments, allResponses } = params;
+  try {
+    await deleteDoc(doc(db, 'periods', periodId, 'assignments', assignmentId));
+    const nextAssignments = allAssignments.filter((a) => a.id !== assignmentId);
+    await syncPortalsForPeriod(periodId, allMembers, nextAssignments, allResponses);
+    await updatePeriodCounts(periodId, allMembers.length, nextAssignments.length);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}/assignments/${assignmentId}`);
+  }
+}
+
+export async function resetSingleResponse(params: {
+  periodId: string;
+  assignmentId: string;
+  evaluatorCodeHash?: string;
+}): Promise<void> {
+  const { periodId, assignmentId, evaluatorCodeHash } = params;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'periods', periodId, 'responses', assignmentId));
+    batch.delete(doc(db, 'periods', periodId, 'rating_status', assignmentId));
+    if (evaluatorCodeHash) {
+      batch.update(doc(db, 'periods', periodId, 'portal_progress', evaluatorCodeHash), {
+        submittedIds: arrayRemove(assignmentId),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}/responses/${assignmentId}`);
+  }
+}
+
+// ============================================================
+// PENILAIKU (RATER LISTS & COMPLETION STATUS WITHOUT TIMESTAMPS)
+// ============================================================
+
+/** Admin backfill: sync rater_lists/{codeHash} & rating_status/{assignmentId} for existing data */
+export async function syncRaterStatusesForPeriod(params: {
+  periodId: string;
+  members: AdminMember[];
+  assignments: Assignment[];
+  responses: AssessmentResponse[];
+}): Promise<{ raterLists: number; completedStatuses: number }> {
+  const { periodId, members, assignments, responses } = params;
+  await syncPortalsForPeriod(periodId, members, assignments, responses);
+
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  const validAssignmentIds = new Set(assignments.map((a) => a.id));
+  const seenStatusIds = new Set<string>();
+
+  for (const resp of responses) {
+    if (!validAssignmentIds.has(resp.assignmentId) || seenStatusIds.has(resp.assignmentId)) {
+      continue;
+    }
+    seenStatusIds.add(resp.assignmentId);
+    const ref = doc(db, 'periods', periodId, 'rating_status', resp.assignmentId);
+    ops.push((batch) => {
+      batch.set(ref, { completed: true });
+    });
+  }
+
+  if (ops.length > 0) {
+    await commitBatched(ops);
+  }
+
+  return {
+    raterLists: members.length,
+    completedStatuses: seenStatusIds.size,
+  };
+}
+
+export interface MemberRaterStatusRow {
+  assignmentId: string;
+  name: string;
+  whatsapp: string;
+  completed: boolean;
+}
+
+export type RaterFetchStatus = 'ok' | 'unsynced' | 'permission_denied' | 'error';
+
+export interface MemberRatersFetchResult {
+  status: RaterFetchStatus;
+  rows: MemberRaterStatusRow[];
+  message?: string;
+}
+
+/** Member fetch with explicit status so UI never hides Penilaiku when unsynced or blocked by rules */
+export async function fetchMemberRatersStatusDetailed(
+  periodId: string,
+  codeHash: string
+): Promise<MemberRatersFetchResult> {
+  try {
+    const listSnap = await getDoc(doc(db, 'periods', periodId, 'rater_lists', codeHash));
+    if (!listSnap.exists()) {
+      return {
+        status: 'unsynced',
+        rows: [],
+        message: 'Data penilai belum disinkronkan oleh panitia. Minta pengurus menekan tombol "Sinkronkan" agar daftar penilai muncul di sini.',
+      };
+    }
+    const data = listSnap.data() as RaterListDoc;
+    const raters = Array.isArray(data.raters) ? data.raters : [];
+
+    const results = await Promise.all(
+      raters.map(async (item) => {
+        let completed = false;
+        try {
+          const stSnap = await getDoc(
+            doc(db, 'periods', periodId, 'rating_status', item.assignmentId)
+          );
+          completed = stSnap.exists() && stSnap.data()?.completed === true;
+        } catch {
+          completed = false;
+        }
+        return {
+          assignmentId: item.assignmentId,
+          name: item.name,
+          whatsapp: item.whatsapp ?? '',
+          completed,
+        };
+      })
+    );
+
+    return {
+      status: 'ok',
+      rows: results.sort((a, b) => a.name.localeCompare(b.name, 'id')),
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? '';
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'permission-denied' || msg.toLowerCase().includes('missing or insufficient permissions')) {
+      return {
+        status: 'permission_denied',
+        rows: [],
+        message: 'Akses daftar penilai ditolak oleh aturan keamanan (Firestore rules). Pastikan fitur "Tampilkan Penilaiku" menyala dan rules terbaru sudah diterbitkan oleh pengurus.',
+      };
+    }
+    return {
+      status: 'error',
+      rows: [],
+      message: 'Daftar penilai belum dapat dimuat saat ini. Coba segarkan halaman beberapa saat lagi.',
+    };
+  }
+}
+
+/** Member fetch: reads ONLY own rater_lists/{codeHash} and rating_status/{assignmentId} (zero list calls) */
+export async function fetchMemberRatersStatus(
+  periodId: string,
+  codeHash: string
+): Promise<MemberRaterStatusRow[]> {
+  const res = await fetchMemberRatersStatusDetailed(periodId, codeHash);
+  if (res.status !== 'ok') {
+    if (res.status === 'unsynced') return [];
+    throw new Error(res.message || 'Daftar penilai belum dapat dimuat.');
+  }
+  return res.rows;
+}
+
+// ============================================================
+// SAMPLE DATA SEEDER (EXPLICIT ADMIN BUTTON ONLY)
+// ============================================================
+
+export async function seedSampleDataForPeriod(periodId: string): Promise<void> {
+  const members: AdminMember[] = [];
+  const memberByName = new Map<string, AdminMember>();
+  const ops: Array<(batch: WriteBatch) => void> = [];
+
+  for (const s of SAMPLE_MEMBERS) {
+    const id = await makeMemberId(s.nama, s.email);
+    const codeHash = await hashMemberCode(periodId, s.kode);
+    const m: AdminMember = {
+      id,
+      code: s.kode,
+      codeHash,
+      name: s.nama,
+      role: s.jabatan,
+      department: s.departemen,
+      division: s.divisi,
+      email: s.email,
+      active: true,
+    };
+    members.push(m);
+    memberByName.set(m.name.toLowerCase(), m);
+    ops.push((batch) => {
+      batch.set(doc(db, 'periods', periodId, 'admin_members', id), {
+        id,
+        code: m.code,
+        codeHash: m.codeHash,
+        name: m.name,
+        role: m.role,
+        department: m.department,
+        division: m.division,
+        email: m.email,
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  }
+
+  const assignments: Assignment[] = [];
+  for (const a of SAMPLE_ASSIGNMENTS) {
+    const ev = memberByName.get(a.nama_penilai.toLowerCase());
+    const ee = memberByName.get(a.nama_dinilai.toLowerCase());
+    if (!ev || !ee) continue;
+    const id = await makeAssignmentId(ev.id, ee.id);
+    const asg: Assignment = {
+      id,
+      evaluatorId: ev.id,
+      evaluatorName: ev.name,
+      evaluateeId: ee.id,
+      evaluateeName: ee.name,
+      relationship: a.peran_yang_dinilai,
+    };
+    assignments.push(asg);
+    ops.push((batch) => {
+      batch.set(doc(db, 'periods', periodId, 'assignments', id), {
+        id,
+        evaluatorId: asg.evaluatorId,
+        evaluatorName: asg.evaluatorName,
+        evaluateeId: asg.evaluateeId,
+        evaluateeName: asg.evaluateeName,
+        relationship: asg.relationship,
+        createdAt: serverTimestamp(),
+      });
+    });
+  }
+
+  try {
+    await commitBatched(ops);
+    await syncPortalsForPeriod(periodId, members, assignments, []);
+    await updatePeriodCounts(periodId, members.length, assignments.length);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}`);
+  }
+}

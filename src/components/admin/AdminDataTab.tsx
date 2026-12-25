@@ -1,0 +1,1119 @@
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+  UserCheck,
+  UserX,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  parseAndValidateAssignmentsCsv,
+  parseAndValidateMembersCsv,
+  type AssignmentCsvPreview,
+  type MemberCsvPreview,
+} from '../../lib/csvValidation';
+import { RELATIONSHIP_OPTIONS } from '../../lib/constants';
+import { formatReadableError } from '../../lib/firebase';
+import {
+  addOrUpdateAssignment,
+  deleteSingleMember,
+  importAssignmentsFromPreview,
+  importMembersFromPreview,
+  removeAssignment,
+  resetEverythingToZero,
+  saveMember,
+  syncRaterStatusesForPeriod,
+} from '../../lib/firestoreService';
+import type { AdminDashboardData, AdminMember, RelationshipRole } from '../../lib/types';
+import { downloadCsvFile, generateRandom5DigitCode } from '../../lib/utils';
+import { ConfirmModal } from '../ConfirmModal';
+
+interface AdminDataTabProps {
+  data: AdminDashboardData;
+  initialSubTab?: 'import' | 'members' | 'assignments';
+  onRefresh: () => Promise<void>;
+  onResetAllDone: () => Promise<void>;
+  onNotify: (type: 'success' | 'error', text: string) => void;
+}
+
+type SubTab = 'import' | 'members' | 'assignments';
+
+export function AdminDataTab({
+  data,
+  initialSubTab = 'members',
+  onRefresh,
+  onResetAllDone,
+  onNotify,
+}: AdminDataTabProps) {
+  const { period, members, assignments, responses } = data;
+  const [subTab, setSubTab] = useState<SubTab>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  // --- CSV Member Import State ---
+  const [memberCsvText, setMemberCsvText] = useState('');
+  const [memberReplace, setMemberReplace] = useState(false);
+  const [memberPreview, setMemberPreview] = useState<MemberCsvPreview | null>(null);
+  const [savingMembers, setSavingMembers] = useState(false);
+
+  // --- CSV Assignment Import State ---
+  const [assignCsvText, setAssignCsvText] = useState('');
+  const [assignReplace, setAssignReplace] = useState(true);
+  const [assignPreview, setAssignPreview] = useState<AssignmentCsvPreview | null>(null);
+  const [savingAssigns, setSavingAssigns] = useState(false);
+
+  // --- Manual Member Form ---
+  const [editingMember, setEditingMember] = useState<AdminMember | null>(null);
+  const [showMemberForm, setShowMemberForm] = useState(false);
+  const [mCode, setMCode] = useState('');
+  const [mName, setMName] = useState('');
+  const [mRole, setMRole] = useState('');
+  const [mDept, setMDept] = useState('');
+  const [mDiv, setMDiv] = useState('');
+  const [mEmail, setMEmail] = useState('');
+  const [mWhatsapp, setMWhatsapp] = useState('');
+  const [mActive, setMActive] = useState(true);
+  const [savingSingleMember, setSavingSingleMember] = useState(false);
+
+  // --- Manual Assignment Form ---
+  const [newEvId, setNewEvId] = useState('');
+  const [newEeId, setNewEeId] = useState('');
+  const [newRel, setNewRel] = useState<RelationshipRole>('Teman Sebaya');
+  const [savingSingleAsg, setSavingSingleAsg] = useState(false);
+  const [asgSearch, setAsgSearch] = useState('');
+
+  // --- Reset All / Delete Single Member ---
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [resettingAll, setResettingAll] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<AdminMember | null>(null);
+  const [deletingSingle, setDeletingSingle] = useState(false);
+  const [syncingRaters, setSyncingRaters] = useState(false);
+
+  const handleSyncRaters = async () => {
+    setSyncingRaters(true);
+    try {
+      const result = await syncRaterStatusesForPeriod({
+        periodId: period.id,
+        members,
+        assignments,
+        responses,
+      });
+      await onRefresh();
+      onNotify(
+        'success',
+        `Sinkronisasi selesai: ${result.raterLists} daftar penilai dan ${result.completedStatuses} status selesai diperbarui.`
+      );
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSyncingRaters(false);
+    }
+  };
+
+  const handleDownloadMemberTemplate = () => {
+    downloadCsvFile(
+      'template-anggota.csv',
+      ['kode', 'nama', 'jabatan', 'departemen', 'divisi', 'email', 'whatsapp'],
+      [
+        ['00101', 'Contoh Nama Satu', 'Executive Director', 'Board of Directors', 'Executive', 'nama1@gmail.com', '081234567890'],
+        ['14032', 'Contoh Nama Dua', 'Staff S&R', 'Human Resources', 'Supervision & Recruitment', 'nama2@gmail.com', '628987654321'],
+      ]
+    );
+    onNotify('success', 'Template anggota.csv (termasuk kolom opsional whatsapp) berhasil diunduh.');
+  };
+
+  const handleDownloadAssignmentTemplate = () => {
+    downloadCsvFile(
+      'template-pembagian.csv',
+      ['nama_penilai', 'nama_dinilai', 'peran_yang_dinilai'],
+      [
+        ['Contoh Nama Satu', 'Contoh Nama Dua', 'Bawahan'],
+        ['Contoh Nama Dua', 'Contoh Nama Satu', 'Atasan'],
+      ]
+    );
+    onNotify('success', 'Template pembagian.csv berhasil diunduh.');
+  };
+
+  const handleConfirmResetAll = async () => {
+    setResettingAll(true);
+    try {
+      await resetEverythingToZero();
+      setConfirmResetAll(false);
+      setMemberPreview(null);
+      setAssignPreview(null);
+      await onResetAllDone();
+      onNotify('success', 'Seluruh data dan semua periode berhasil dihapus. Aplikasi kembali ke kondisi 0 data.');
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setResettingAll(false);
+    }
+  };
+
+  const handleConfirmDeleteSingle = async () => {
+    if (!deleteTarget) return;
+    setDeletingSingle(true);
+    try {
+      await deleteSingleMember({
+        periodId: period.id,
+        targetMember: deleteTarget,
+        allMembers: members,
+        allAssignments: assignments,
+        allResponses: responses,
+      });
+      setDeleteTarget(null);
+      await onRefresh();
+      onNotify('success', `Anggota "${deleteTarget.name}" dan pembagian terkait berhasil dihapus.`);
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setDeletingSingle(false);
+    }
+  };
+
+  const handleMemberFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? '');
+      setMemberCsvText(text);
+      setMemberPreview(parseAndValidateMembersCsv(text, members, memberReplace));
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleAssignFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? '');
+      setAssignCsvText(text);
+      setAssignPreview(parseAndValidateAssignmentsCsv(text, members));
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleSaveMembersCsv = async () => {
+    if (!memberPreview || memberPreview.rows.length === 0) return;
+    const validRows = memberPreview.rows.filter((r) => r.errors.length === 0);
+    if (validRows.length === 0) {
+      onNotify('error', 'Tidak ada baris valid untuk disimpan.');
+      return;
+    }
+    setSavingMembers(true);
+    try {
+      await importMembersFromPreview({
+        periodId: period.id,
+        rows: validRows,
+        existingMembers: members,
+        existingAssignments: assignments,
+        existingResponses: responses,
+        replaceExisting: memberReplace,
+      });
+      setMemberPreview(null);
+      setMemberCsvText('');
+      await onRefresh();
+      onNotify('success', `${validRows.length} anggota berhasil disimpan.`);
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSavingMembers(false);
+    }
+  };
+
+  const handleSaveAssignsCsv = async () => {
+    if (!assignPreview || assignPreview.rows.length === 0) return;
+    const validRows = assignPreview.rows.filter((r) => r.errors.length === 0);
+    if (validRows.length === 0) {
+      onNotify('error', 'Tidak ada baris pembagian valid untuk disimpan.');
+      return;
+    }
+    setSavingAssigns(true);
+    try {
+      await importAssignmentsFromPreview({
+        periodId: period.id,
+        rows: validRows,
+        members,
+        existingAssignments: assignments,
+        existingResponses: responses,
+        replaceExisting: assignReplace,
+      });
+      setAssignPreview(null);
+      setAssignCsvText('');
+      await onRefresh();
+      onNotify('success', `${validRows.length} pembagian penilai-dinilai berhasil disimpan.`);
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSavingAssigns(false);
+    }
+  };
+
+  const openAddMember = () => {
+    const used = new Set(members.map((m) => m.code));
+    setEditingMember(null);
+    setMCode(generateRandom5DigitCode(used));
+    setMName('');
+    setMRole('');
+    setMDept('');
+    setMDiv('');
+    setMEmail('');
+    setMWhatsapp('');
+    setMActive(true);
+    setShowMemberForm(true);
+  };
+
+  const openEditMember = (m: AdminMember) => {
+    setEditingMember(m);
+    setMCode(m.code);
+    setMName(m.name);
+    setMRole(m.role);
+    setMDept(m.department);
+    setMDiv(m.division);
+    setMEmail(m.email);
+    setMWhatsapp(m.whatsapp ?? '');
+    setMActive(m.active);
+    setShowMemberForm(true);
+  };
+
+  const handleSaveSingleMember = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!mName.trim()) {
+      onNotify('error', 'Nama anggota wajib diisi.');
+      return;
+    }
+    setSavingSingleMember(true);
+    try {
+      await saveMember({
+        periodId: period.id,
+        member: {
+          id: editingMember?.id,
+          code: mCode.trim(),
+          name: mName.trim(),
+          role: mRole.trim(),
+          department: mDept.trim(),
+          division: mDiv.trim(),
+          email: mEmail.trim(),
+          whatsapp: mWhatsapp.trim(),
+          active: mActive,
+        },
+        allMembers: members,
+        allAssignments: assignments,
+        allResponses: responses,
+      });
+      setShowMemberForm(false);
+      await onRefresh();
+      onNotify('success', editingMember ? 'Data anggota diperbarui.' : 'Anggota baru ditambahkan.');
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSavingSingleMember(false);
+    }
+  };
+
+  const handleToggleActive = async (m: AdminMember) => {
+    try {
+      await saveMember({
+        periodId: period.id,
+        member: {
+          id: m.id,
+          code: m.code,
+          name: m.name,
+          role: m.role,
+          department: m.department,
+          division: m.division,
+          email: m.email,
+          whatsapp: m.whatsapp ?? '',
+          active: !m.active,
+        },
+        allMembers: members,
+        allAssignments: assignments,
+        allResponses: responses,
+      });
+      await onRefresh();
+      onNotify('success', `${m.name} kini ${!m.active ? 'aktif' : 'nonaktif'}.`);
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    }
+  };
+
+  const handleAddManualAssignment = async (e: FormEvent) => {
+    e.preventDefault();
+    const ev = members.find((m) => m.id === newEvId);
+    const ee = members.find((m) => m.id === newEeId);
+    if (!ev || !ee) {
+      onNotify('error', 'Pilih penilai dan yang dinilai.');
+      return;
+    }
+    setSavingSingleAsg(true);
+    try {
+      await addOrUpdateAssignment({
+        periodId: period.id,
+        evaluator: ev,
+        evaluatee: ee,
+        relationship: newRel,
+        allMembers: members,
+        allAssignments: assignments,
+        allResponses: responses,
+      });
+      setNewEeId('');
+      await onRefresh();
+      onNotify('success', `Pembagian ${ev.name} → ${ee.name} disimpan.`);
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSavingSingleAsg(false);
+    }
+  };
+
+  const handleDeleteAssignment = async (assignmentId: string) => {
+    try {
+      await removeAssignment({
+        periodId: period.id,
+        assignmentId,
+        allMembers: members,
+        allAssignments: assignments,
+        allResponses: responses,
+      });
+      await onRefresh();
+      onNotify('success', 'Pasangan pembagian dihapus.');
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    }
+  };
+
+  const filteredAssignments = useMemo(() => {
+    const q = asgSearch.trim().toLowerCase();
+    if (!q) return assignments;
+    return assignments.filter(
+      (a) =>
+        a.evaluatorName.toLowerCase().includes(q) ||
+        a.evaluateeName.toLowerCase().includes(q) ||
+        a.relationship.toLowerCase().includes(q)
+    );
+  }, [assignments, asgSearch]);
+
+  return (
+    <div className="space-y-5">
+      {/* Sub-navigation tabs + Sync button */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-[#E8EEF6] rounded-xl">
+          {(
+            [
+              { key: 'import', label: 'Impor CSV' },
+              { key: 'members', label: `Anggota (${members.length})` },
+              { key: 'assignments', label: `Pembagian (${assignments.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setSubTab(tab.key)}
+              className={`min-h-[36px] px-4 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
+                subTab === tab.key ? 'bg-white text-[#0F2544] shadow-sm' : 'text-[#334E68] hover:text-[#0F2544]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSyncRaters}
+          disabled={syncingRaters || members.length === 0}
+          className="min-h-[40px] px-4 rounded-xl border border-[#0B6B63]/40 bg-[#ECFDF9] hover:bg-[#CCFBF1] text-[#0B6B63] text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+          title="Sinkronkan daftar penilai dan status selesai ke seluruh anggota termasuk data lama"
+        >
+          <RefreshCw className={`w-4 h-4 ${syncingRaters ? 'animate-spin' : ''}`} />
+          <span>{syncingRaters ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
+        </button>
+      </div>
+
+      {/* --- SUB TAB 1: IMPOR CSV --- */}
+      {subTab === 'import' && (
+        <div className="space-y-6">
+          {/* Import anggota.csv */}
+          <section className="ios-card-form p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F2544]">1. Impor Data Anggota (anggota.csv)</h3>
+                <p className="mt-1 text-xs sm:text-sm text-[#4A607A]">
+                  Format kolom: <span className="font-mono text-xs">kode, nama, jabatan, departemen, divisi, email, whatsapp (opsional)</span>.
+                  Nomor 08xx/8xx/+62xx otomatis dirapikan ke 628xx.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadMemberTemplate}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0F2544] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Unduh Template</span>
+                </button>
+                <label className="min-h-[42px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors">
+                  <Upload className="w-4 h-4" />
+                  <span>Pilih File CSV</span>
+                  <input type="file" accept=".csv,text/csv" className="hidden" onChange={handleMemberFile} />
+                </label>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-[#64748B] leading-relaxed">
+              Tips Excel/Sheets: format kolom <strong>kode</strong> sebagai <em>Teks (Plain Text)</em> sebelum mengisi angka berawalan nol seperti <span className="font-mono">00101</span> agar angka 0 di depan tidak hilang saat disimpan ke CSV.
+            </p>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#4A607A]">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={memberReplace}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setMemberReplace(checked);
+                    if (memberCsvText.trim()) {
+                      setMemberPreview(parseAndValidateMembersCsv(memberCsvText, members, checked));
+                    }
+                  }}
+                  className="rounded border-[#CBD5E1] text-[#0D9488] focus:ring-[#0D9488]"
+                />
+                <span>Ganti seluruh daftar anggota yang ada (tidak disarankan jika sudah ada nilai masuk)</span>
+              </label>
+            </div>
+
+            {memberPreview && (
+              <div className="space-y-3 pt-2">
+                {memberPreview.headerError ? (
+                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{memberPreview.headerError}</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs sm:text-sm">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <span className="inline-flex items-center gap-1.5 text-[#0F766E] font-semibold">
+                          <CheckCircle2 className="w-4 h-4" />
+                          {memberPreview.rows.filter((r) => r.errors.length === 0).length} valid
+                        </span>
+                        {memberPreview.errorCount > 0 && (
+                          <span className="inline-flex items-center gap-1.5 text-[#B91C1C] font-semibold">
+                            <AlertCircle className="w-4 h-4" />
+                            {memberPreview.errorCount} error
+                          </span>
+                        )}
+                        {memberPreview.warningCount > 0 && (
+                          <span className="inline-flex items-center gap-1.5 text-[#B45309] font-semibold">
+                            <AlertTriangle className="w-4 h-4" />
+                            {memberPreview.warningCount} peringatan
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setMemberPreview(null)}
+                          className="min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] text-xs font-medium text-[#334E68] cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            savingMembers ||
+                            memberPreview.rows.filter((r) => r.errors.length === 0).length === 0
+                          }
+                          onClick={handleSaveMembersCsv}
+                          className="min-h-[36px] px-4 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {savingMembers ? 'Menyimpan...' : 'Simpan Baris Valid'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-72 overflow-auto border border-[#DCE3EC] rounded-xl">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-white/60 sticky top-0 border-b border-[#0F2544]/10">
+                          <tr>
+                            <th className="py-2 px-3">Baris</th>
+                            <th className="py-2 px-3">Kode</th>
+                            <th className="py-2 px-3">Nama</th>
+                            <th className="py-2 px-3">Dept / Divisi</th>
+                            <th className="py-2 px-3">WhatsApp</th>
+                            <th className="py-2 px-3">Validasi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#0F2544]/[0.06]">
+                          {memberPreview.rows.map((r) => (
+                            <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/75' : ''}>
+                              <td className="py-2 px-3 font-mono tabular-nums">{r.rowIndex}</td>
+                              <td className="py-2 px-3 font-mono font-semibold text-[#0F2544]">{r.kode}</td>
+                              <td className="py-2 px-3 font-medium text-[#0F2544]">{r.nama}</td>
+                              <td className="py-2 px-3 text-[#4A607A]">
+                                {r.departemen}
+                                {r.divisi ? ` / ${r.divisi}` : ''}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-[#4A607A] whitespace-nowrap">
+                                {r.whatsapp || '—'}
+                              </td>
+                              <td className="py-2 px-3">
+                                {r.errors.length > 0 ? (
+                                  <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
+                                ) : r.warnings.length > 0 ? (
+                                  <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
+                                ) : (
+                                  <span className="text-[#0F766E] font-medium">Siap disimpan</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Import pembagian.csv */}
+          <section className="ios-card-form p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F2544]">2. Impor Pembagian Penilai (pembagian.csv)</h3>
+                <p className="mt-1 text-xs sm:text-sm text-[#4A607A]">
+                  Format kolom: <span className="font-mono text-xs">nama_penilai, nama_dinilai, peran_yang_dinilai</span>{' '}
+                  (Atasan / Teman Sebaya / Bawahan). Sistem mengikuti isi file persis tanpa membuat aturan sendiri.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadAssignmentTemplate}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0F2544] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Unduh Template</span>
+                </button>
+                <label
+                  className={`min-h-[42px] px-4 rounded-xl text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
+                    members.length === 0
+                      ? 'bg-[#94A3B8] cursor-not-allowed'
+                      : 'bg-[#0F2544] hover:bg-[#17345D] cursor-pointer'
+                  }`}
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Pilih File CSV</span>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    disabled={members.length === 0}
+                    className="hidden"
+                    onChange={handleAssignFile}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {members.length === 0 && (
+              <p className="text-xs text-[#B45309]">
+                Unggah data anggota terlebih dahulu agar nama penilai &amp; yang dinilai dapat divalidasi.
+              </p>
+            )}
+
+            <label className="inline-flex items-center gap-2 text-xs text-[#4A607A] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={assignReplace}
+                onChange={(e) => setAssignReplace(e.target.checked)}
+                className="rounded border-[#CBD5E1] text-[#0D9488] focus:ring-[#0D9488]"
+              />
+              <span>Ganti seluruh daftar pembagian sebelumnya dengan isi CSV ini</span>
+            </label>
+
+            {assignPreview && (
+              <div className="space-y-3 pt-2">
+                {assignPreview.headerError ? (
+                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{assignPreview.headerError}</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs sm:text-sm">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <span className="inline-flex items-center gap-1.5 text-[#0F766E] font-semibold">
+                          <CheckCircle2 className="w-4 h-4" />
+                          {assignPreview.rows.filter((r) => r.errors.length === 0).length} valid
+                        </span>
+                        {assignPreview.errorCount > 0 && (
+                          <span className="inline-flex items-center gap-1.5 text-[#B91C1C] font-semibold">
+                            <AlertCircle className="w-4 h-4" />
+                            {assignPreview.errorCount} error
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setAssignPreview(null)}
+                          className="min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] text-xs font-medium text-[#334E68] cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            savingAssigns ||
+                            assignPreview.rows.filter((r) => r.errors.length === 0).length === 0
+                          }
+                          onClick={handleSaveAssignsCsv}
+                          className="min-h-[36px] px-4 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {savingAssigns ? 'Menyimpan...' : 'Simpan Pembagian Valid'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-72 overflow-auto border border-[#DCE3EC] rounded-xl">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-[#F8FAFC] sticky top-0 border-b border-[#DCE3EC]">
+                          <tr>
+                            <th className="py-2 px-3">Baris</th>
+                            <th className="py-2 px-3">Penilai</th>
+                            <th className="py-2 px-3">Yang Dinilai</th>
+                            <th className="py-2 px-3">Peran</th>
+                            <th className="py-2 px-3">Validasi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EDF2F7]">
+                          {assignPreview.rows.map((r) => (
+                            <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/60' : ''}>
+                              <td className="py-2 px-3 font-mono tabular-nums">{r.rowIndex}</td>
+                              <td className="py-2 px-3 font-medium text-[#0F2544]">{r.nama_penilai}</td>
+                              <td className="py-2 px-3 font-medium text-[#0F2544]">{r.nama_dinilai}</td>
+                              <td className="py-2 px-3 text-[#4A607A]">{r.normalizedRole ?? r.peran_yang_dinilai}</td>
+                              <td className="py-2 px-3">
+                                {r.errors.length > 0 ? (
+                                  <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
+                                ) : r.warnings.length > 0 ? (
+                                  <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
+                                ) : (
+                                  <span className="text-[#0F766E] font-medium">Siap disimpan</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* --- SUB TAB 2: KELOLA ANGGOTA --- */}
+      {subTab === 'members' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-base font-bold text-[#0F2544]">Kelola Anggota</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {members.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetAll(true)}
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[#B91C1C] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Hapus Semua</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openAddMember}
+                className="min-h-[40px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Anggota</span>
+              </button>
+            </div>
+          </div>
+
+          {showMemberForm && (
+            <form
+              onSubmit={handleSaveSingleMember}
+              className="ios-card-form border-[#0D9488]/60 p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-bold text-[#0F2544]">
+                  {editingMember ? 'Ubah Data Anggota' : 'Tambah Anggota Baru'}
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setShowMemberForm(false)}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#64748B] hover:bg-[#F4F7FA] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#334E68] mb-1">Kode 5 Digit *</label>
+                  <input
+                    required
+                    maxLength={5}
+                    value={mCode}
+                    onChange={(e) => setMCode(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334E68] mb-1">Nama Lengkap *</label>
+                  <input
+                    required
+                    value={mName}
+                    onChange={(e) => setMName(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334E68] mb-1">Jabatan</label>
+                  <input
+                    value={mRole}
+                    onChange={(e) => setMRole(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334E68] mb-1">Departemen</label>
+                  <input
+                    value={mDept}
+                    onChange={(e) => setMDept(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334E68] mb-1">Divisi</label>
+                  <input
+                    value={mDiv}
+                    onChange={(e) => setMDiv(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334E68] mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={mEmail}
+                    onChange={(e) => setMEmail(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] bg-white/75 text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334E68] mb-1">
+                    WhatsApp (opsional)
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={mWhatsapp}
+                    onChange={(e) => setMWhatsapp(e.target.value)}
+                    placeholder="081234567890"
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] bg-white/75 font-mono text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-[#334E68] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mActive}
+                    onChange={(e) => setMActive(e.target.checked)}
+                  />
+                  <span>Anggota Aktif</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowMemberForm(false)}
+                    className="min-h-[38px] px-4 rounded-xl border border-[#CBD5E1] text-xs font-medium text-[#334E68] cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSingleMember}
+                    className="min-h-[38px] px-5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingSingleMember ? 'Menyimpan...' : 'Simpan'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          <div className="ios-card-form overflow-hidden">
+            {members.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#64748B]">Belum ada anggota terdaftar.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead className="bg-white/55 border-b border-[#0F2544]/10 text-xs font-semibold text-[#4A607A]">
+                    <tr>
+                      <th className="py-3 px-4">Nama &amp; Jabatan</th>
+                      <th className="py-3 px-4 hidden md:table-cell">Dept / Divisi</th>
+                      <th className="py-3 px-4 hidden lg:table-cell">WhatsApp</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0F2544]/[0.06]">
+                    {members.map((m) => (
+                      <tr key={m.id} className="hover:bg-white/55">
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-[#0F2544]">{m.name}</p>
+                          <p className="text-xs text-[#64748B]">
+                            {m.role || 'Anggota'}
+                            {m.email ? ` · ${m.email}` : ''}
+                          </p>
+                          {m.whatsapp ? (
+                            <p className="lg:hidden font-mono text-[11px] text-[#0B6B63] mt-0.5">
+                              WA: {m.whatsapp}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="py-3 px-4 hidden md:table-cell text-xs text-[#4A607A]">
+                          {m.department || '—'}
+                          {m.division ? ` · ${m.division}` : ''}
+                        </td>
+                        <td className="py-3 px-4 hidden lg:table-cell font-mono text-xs text-[#4A607A] whitespace-nowrap">
+                          {m.whatsapp || '—'}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`text-xs font-semibold ${
+                              m.active ? 'text-[#0F766E]' : 'text-[#64748B]'
+                            }`}
+                          >
+                            {m.active ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditMember(m)}
+                            className="min-h-[32px] px-3 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#334E68] hover:bg-[#F4F7FA] cursor-pointer"
+                          >
+                            Ubah
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleActive(m)}
+                            className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                              m.active
+                                ? 'border-[#E2E8F0] text-[#4A607A] hover:bg-[#F4F7FA]'
+                                : 'border-[#99F6E4] text-[#0F766E] hover:bg-[#ECFDF9]'
+                            }`}
+                          >
+                            {m.active ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                            <span className="hidden sm:inline">{m.active ? 'Nonaktifkan' : 'Aktifkan'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(m)}
+                            className="min-h-[32px] px-2 rounded-lg border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] inline-flex items-center justify-center cursor-pointer"
+                            aria-label={`Hapus anggota ${m.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* --- SUB TAB 3: KELOLA PEMBAGIAN --- */}
+      {subTab === 'assignments' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={handleAddManualAssignment}
+            className="ios-card-form p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-[#334E68] mb-1">Penilai</label>
+              <select
+                value={newEvId}
+                onChange={(e) => setNewEvId(e.target.value)}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm bg-white"
+              >
+                <option value="">Pilih penilai...</option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#334E68] mb-1">Yang Dinilai</label>
+              <select
+                value={newEeId}
+                onChange={(e) => setNewEeId(e.target.value)}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm bg-white"
+              >
+                <option value="">Pilih dinilai...</option>
+                {members
+                  .filter((m) => m.id !== newEvId)
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#334E68] mb-1">Peran</label>
+              <select
+                value={newRel}
+                onChange={(e) => setNewRel(e.target.value as RelationshipRole)}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm bg-white"
+              >
+                {RELATIONSHIP_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              disabled={savingSingleAsg || !newEvId || !newEeId}
+              className="min-h-[40px] px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {savingSingleAsg ? 'Menyimpan...' : 'Tambah Pasangan'}
+            </button>
+          </form>
+
+          <div className="flex items-center justify-between gap-3">
+            <input
+              type="search"
+              value={asgSearch}
+              onChange={(e) => setAsgSearch(e.target.value)}
+              placeholder="Cari penilai / yang dinilai..."
+              className="w-full sm:w-72 min-h-[40px] px-3.5 rounded-xl border border-[#CBD5E1] bg-white text-sm"
+            />
+            <span className="text-xs text-[#64748B] tabular-nums shrink-0">
+              {filteredAssignments.length} pasangan
+            </span>
+          </div>
+
+          <div className="ios-card-form overflow-hidden">
+            {assignments.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#64748B]">Belum ada pembagian tugas penilaian.</div>
+            ) : (
+              <div className="overflow-x-auto max-h-[500px]">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] text-xs font-semibold text-[#4A607A] sticky top-0">
+                    <tr>
+                      <th className="py-3 px-4">Penilai</th>
+                      <th className="py-3 px-4">Yang Dinilai</th>
+                      <th className="py-3 px-4">Peran</th>
+                      <th className="py-3 px-4 text-right">Hapus</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EDF2F7]">
+                    {filteredAssignments.map((a) => (
+                      <tr key={a.id} className="hover:bg-[#F8FAFC]">
+                        <td className="py-3 px-4 font-medium text-[#0F2544]">{a.evaluatorName}</td>
+                        <td className="py-3 px-4 text-[#0F2544]">{a.evaluateeName}</td>
+                        <td className="py-3 px-4 text-xs font-medium text-[#4A607A]">{a.relationship}</td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAssignment(a.id)}
+                            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                            aria-label={`Hapus pembagian ${a.evaluatorName} menilai ${a.evaluateeName}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mulai dari Awal / Reset Semua Danger Card on Import Tab */}
+      {subTab === 'import' && (
+        <section className="bg-[#FEF2F2] border border-[#FECACA] rounded-[24px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h4 className="text-sm font-bold text-[#991B1B]">Reset Semua Data &amp; Semua Periode (0 Data)</h4>
+            <p className="mt-1 text-xs text-[#991B1B]/85 leading-relaxed">
+              Hapus permanen seluruh periode (termasuk <strong>{period.name}</strong> di atas), semua anggota,
+              pembagian, kode akses, log email, dan jawaban sehingga aplikasi benar-benar kosong (0 data).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConfirmResetAll(true)}
+            className="min-h-[42px] px-4 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Hapus Semua Data</span>
+          </button>
+        </section>
+      )}
+
+      <ConfirmModal
+        open={confirmResetAll}
+        title="Hapus Semua Data & Semua Periode?"
+        description={`Tindakan ini akan menghapus permanen SELURUH periode (termasuk "${period.name}" di pemilih periode), semua anggota, pembagian, kode akses, status pengiriman email, jawaban penilaian, dan pengaturan aktif. Aplikasi benar-benar kembali ke 0 data.`}
+        confirmLabel="Ya, Hapus Semua (0 Data)"
+        danger
+        loading={resettingAll}
+        onConfirm={handleConfirmResetAll}
+        onCancel={() => setConfirmResetAll(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Anggota?"
+        description={
+          deleteTarget
+            ? `Hapus "${deleteTarget.name}" beserta seluruh pembagian dan jawaban penilaian yang terkait dengannya?`
+            : ''
+        }
+        confirmLabel="Ya, Hapus Anggota"
+        danger
+        loading={deletingSingle}
+        onConfirm={handleConfirmDeleteSingle}
+        onCancel={() => setDeleteTarget(null)}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,2207 @@
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Eye,
+  FileArchive,
+  KeyRound,
+  Link2,
+  Lock,
+  Mail,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Send,
+  Trash2,
+  Unlock,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useAppearance } from '../../lib/AppearanceContext';
+import { buildAppearancePdfOptions } from '../../lib/appearanceService';
+import { useBranding } from '../../lib/BrandingContext';
+import { useCopy } from '../../lib/CopyContext';
+import { getPdfCopySubset } from '../../lib/copyDefaults';
+import { ContentCardSkeleton } from '../Skeleton';
+import {
+  clearCachedGmailToken,
+  connectGmailWithPopup,
+  formatReadableError,
+  getCachedGmailToken,
+} from '../../lib/firebase';
+import { GmailAuthExpiredError, sendRaportOtpViaGmail } from '../../lib/gmailService';
+import {
+  downloadRaportsZip,
+  downloadSingleRaportPdf,
+  generateRaportPdfBlob,
+} from '../../lib/raportPdf';
+import {
+  batchUpsertAttendanceInputs,
+  batchUpsertKpiInputs,
+  getRaportConfig,
+  loadAllPublishedRaports,
+  loadAllRaportInputs,
+  publishRaportSnapshots,
+  saveRaportConfig,
+  saveRaportOtpHash,
+  saveSingleRaportInput,
+  setRaportManualUnlock,
+  syncBrandingToPublishedRaports,
+  unpublishRaportSnapshot,
+} from '../../lib/raportService';
+import {
+  buildPublishedSnapshot,
+  computeRaportForMember,
+  DEFAULT_RAPORT_CONFIG,
+  formatRaportScore,
+  formatWeightPct,
+  generate6DigitOtp,
+  hasUnpublishedRaportChanges,
+  isValidHttpUrl,
+  parseAndValidateAttendanceCsv,
+  parseAndValidateKpiCsv,
+  resolveLogoDisplayConfig,
+  truncate2,
+} from '../../lib/raportUtils';
+import type {
+  AdminDashboardData,
+  ComputedRaport,
+  DepartmentDriveLinks,
+  GradeThreshold,
+  ParsedAttendanceCsvRow,
+  ParsedKpiCsvRow,
+  PublishedRaport,
+  RaportAttachment,
+  RaportConfig,
+  RaportInput,
+} from '../../lib/types';
+import { downloadCsvFile } from '../../lib/utils';
+import { ConfirmModal } from '../ConfirmModal';
+
+interface AdminRaportTabProps {
+  data: AdminDashboardData;
+  currentAdminEmail: string;
+  onNotify: (type: 'success' | 'error', text: string) => void;
+}
+
+type SubTab = 'rekap' | 'import' | 'config' | 'links';
+type StatusFilter = 'all' | 'published' | 'draft' | 'incomplete';
+
+export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRaportTabProps) {
+  const { period, members, assignments, responses } = data;
+  const { branding } = useBranding();
+  const { copy } = useCopy();
+  const { config: appearanceConfig, photos: appearancePhotos } = useAppearance();
+  const [subTab, setSubTab] = useState<SubTab>('rekap');
+
+  const [loading, setLoading] = useState(true);
+  const [config, setConfig] = useState<RaportConfig>(DEFAULT_RAPORT_CONFIG);
+  const [inputs, setInputs] = useState<Record<string, RaportInput>>({});
+  const [publishedMap, setPublishedMap] = useState<Record<string, PublishedRaport>>({});
+  const [syncingLogos, setSyncingLogos] = useState(false);
+
+  // Rekap filter
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+
+  // Edit single member input modal
+  const [editMemberId, setEditMemberId] = useState<string | null>(null);
+  const [editKpi, setEditKpi] = useState('');
+  const [editKpiNote, setEditKpiNote] = useState('');
+  const [editAttendance, setEditAttendance] = useState('');
+  const [editActiveness, setEditActiveness] = useState('');
+  const [editPeerOverride, setEditPeerOverride] = useState('');
+  const [editIndividualAttachments, setEditIndividualAttachments] = useState<RaportAttachment[]>([]);
+  const [editManualUnlocked, setEditManualUnlocked] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // CSV imports
+  const [kpiPreview, setKpiPreview] = useState<{
+    headerError?: string;
+    rows: ParsedKpiCsvRow[];
+    errorCount: number;
+    warningCount: number;
+  } | null>(null);
+  const [savingKpiCsv, setSavingKpiCsv] = useState(false);
+  const [kpiSaveError, setKpiSaveError] = useState<string | null>(null);
+  const [attPreview, setAttPreview] = useState<{
+    headerError?: string;
+    rows: ParsedAttendanceCsvRow[];
+    errorCount: number;
+    warningCount: number;
+  } | null>(null);
+  const [savingAttCsv, setSavingAttCsv] = useState(false);
+  const [attSaveError, setAttSaveError] = useState<string | null>(null);
+
+  // Config & links saving
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  // Publish confirmations
+  const [confirmPublishTarget, setConfirmPublishTarget] = useState<ComputedRaport | null>(null);
+  const [confirmPublishAll, setConfirmPublishAll] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+
+  // PDF preview & ZIP export
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfPreviewTitle, setPdfPreviewTitle] = useState('');
+  const [busyPdfMemberId, setBusyPdfMemberId] = useState<string | null>(null);
+  const [zipProgress, setZipProgress] = useState<string | null>(null);
+
+  // OTP sending
+  const [sendingOtpId, setSendingOtpId] = useState<string | null>(null);
+  const [appUrl, setAppUrl] = useState(() => window.location.origin);
+
+  const reloadAll = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [cfg, inp, pub] = await Promise.all([
+          getRaportConfig(period.id),
+          loadAllRaportInputs(period.id),
+          loadAllPublishedRaports(period.id),
+        ]);
+        setConfig(cfg);
+        setInputs(inp);
+        setPublishedMap(pub);
+      } catch (err) {
+        onNotify('error', formatReadableError(err));
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [period.id, onNotify]
+  );
+
+  useEffect(() => {
+    reloadAll(false);
+  }, [reloadAll]);
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    };
+  }, [pdfPreviewUrl]);
+
+  const computedList = useMemo(() => {
+    return members.map((member) =>
+      computeRaportForMember({
+        member,
+        period,
+        input: inputs[member.id],
+        assignments,
+        responses,
+        config,
+      })
+    );
+  }, [members, period, inputs, assignments, responses, config]);
+
+  const stats = useMemo(() => {
+    let published = 0;
+    let draft = 0;
+    let incomplete = 0;
+    for (const c of computedList) {
+      if (publishedMap[c.member.id]) published++;
+      else draft++;
+      if (c.incompleteData) incomplete++;
+    }
+    return { total: computedList.length, published, draft, incomplete };
+  }, [computedList, publishedMap]);
+
+  const filteredList = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return computedList.filter((c) => {
+      const isPub = Boolean(publishedMap[c.member.id]);
+      if (statusFilter === 'published' && !isPub) return false;
+      if (statusFilter === 'draft' && isPub) return false;
+      if (statusFilter === 'incomplete' && !c.incompleteData) return false;
+      if (q) {
+        return (
+          c.member.name.toLowerCase().includes(q) ||
+          c.member.department.toLowerCase().includes(q) ||
+          c.member.division.toLowerCase().includes(q) ||
+          c.member.code.includes(q)
+        );
+      }
+      return true;
+    });
+  }, [computedList, publishedMap, search, statusFilter]);
+
+  const departments = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of members) {
+      if (m.department?.trim()) set.add(m.department.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+  }, [members]);
+
+  // --- Weight validation ---
+  const weightSum = config.useEqualWeights
+    ? 100
+    : Number((config.weights.kpi + config.weights.attendance + config.weights.peer).toFixed(2));
+  const weightSumValid = config.useEqualWeights || Math.abs(weightSum - 100) < 0.01;
+
+  // --- Single member edit modal ---
+  const openEditModal = (c: ComputedRaport) => {
+    const inp = inputs[c.member.id];
+    setEditError(null);
+    setEditMemberId(c.member.id);
+    setEditKpi(inp?.kpiScore !== null && inp?.kpiScore !== undefined ? String(inp.kpiScore) : '');
+    setEditKpiNote(inp?.kpiNote ?? '');
+    setEditAttendance(
+      inp?.attendanceScore !== null && inp?.attendanceScore !== undefined
+        ? String(inp.attendanceScore)
+        : ''
+    );
+    setEditActiveness(
+      inp?.activenessScore !== null && inp?.activenessScore !== undefined
+        ? String(inp.activenessScore)
+        : ''
+    );
+    setEditPeerOverride(
+      inp?.peerOverrideScore !== null && inp?.peerOverrideScore !== undefined
+        ? String(inp.peerOverrideScore)
+        : ''
+    );
+    setEditIndividualAttachments(
+      Array.isArray(inp?.individualAttachments)
+        ? inp.individualAttachments.map((a) => ({ ...a }))
+        : []
+    );
+    setEditManualUnlocked(Boolean(inp?.manualUnlocked));
+  };
+
+  const parseOptional0100 = (raw: string, label: string): { val: number | null; err?: string } => {
+    const clean = raw.trim().replace(',', '.');
+    if (!clean) return { val: null };
+    const n = Number(clean);
+    if (Number.isNaN(n) || n < 0 || n > 100) {
+      return { val: null, err: `${label} harus berupa angka 0–100.` };
+    }
+    return { val: truncate2(n) };
+  };
+
+  const liveEditPreview = useMemo(() => {
+    if (!editMemberId) return null;
+    const member = members.find((m) => m.id === editMemberId);
+    if (!member) return null;
+    const tryParse = (raw: string) => {
+      const clean = raw.trim().replace(',', '.');
+      if (!clean) return null;
+      const n = Number(clean);
+      if (Number.isNaN(n) || n < 0 || n > 100) return null;
+      return truncate2(n);
+    };
+    const prev = inputs[editMemberId];
+    return computeRaportForMember({
+      member,
+      period,
+      input: {
+        memberId: editMemberId,
+        kpiScore: tryParse(editKpi),
+        kpiNote: editKpiNote,
+        attendanceScore: tryParse(editAttendance),
+        activenessScore: tryParse(editActiveness),
+        peerOverrideScore: tryParse(editPeerOverride),
+        individualAttachments: editIndividualAttachments,
+        manualUnlocked: editManualUnlocked,
+        otpHash: prev?.otpHash ?? '',
+        otpExpiresAt: prev?.otpExpiresAt ?? 0,
+        otpSentAt: prev?.otpSentAt ?? 0,
+      },
+      assignments,
+      responses,
+      config,
+    });
+  }, [
+    editMemberId,
+    editKpi,
+    editKpiNote,
+    editAttendance,
+    editActiveness,
+    editPeerOverride,
+    editIndividualAttachments,
+    editManualUnlocked,
+    members,
+    period,
+    inputs,
+    assignments,
+    responses,
+    config,
+  ]);
+
+  const handleSaveSingleEdit = async (e: FormEvent | null, republishAfterSave = false) => {
+    e?.preventDefault();
+    if (!editMemberId || savingEdit) return;
+    const member = members.find((m) => m.id === editMemberId);
+    if (!member) {
+      setEditError('Data anggota tidak ditemukan. Coba muat ulang halaman.');
+      return;
+    }
+    setEditError(null);
+
+    const kpiRes = parseOptional0100(editKpi, 'Nilai KPI');
+    if (kpiRes.err) {
+      setEditError(kpiRes.err);
+      return;
+    }
+    const attRes = parseOptional0100(editAttendance, 'Nilai Kehadiran');
+    if (attRes.err) {
+      setEditError(attRes.err);
+      return;
+    }
+    const actRes = parseOptional0100(editActiveness, 'Nilai Keaktifan');
+    if (actRes.err) {
+      setEditError(actRes.err);
+      return;
+    }
+    const peerRes = parseOptional0100(editPeerOverride, 'Nilai Peer (override)');
+    if (peerRes.err) {
+      setEditError(peerRes.err);
+      return;
+    }
+
+    const cleanedAttachments: RaportAttachment[] = [];
+    for (const att of editIndividualAttachments) {
+      const t = att.title.trim();
+      const u = att.url.trim();
+      if (!t && !u) continue;
+      if (!t || !u) {
+        const msg = 'Setiap lampiran individu harus memiliki judul dan tautan URL.';
+        setEditError(msg);
+        return;
+      }
+      if (!isValidHttpUrl(u)) {
+        const msg = `Tautan lampiran "${t}" harus diawali https:// atau http://`;
+        setEditError(msg);
+        return;
+      }
+      cleanedAttachments.push({
+        id: att.id || `ind-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title: t,
+        url: u,
+        description: att.description?.trim() ?? '',
+        scope: 'individual',
+      });
+    }
+
+    setSavingEdit(true);
+    try {
+      const prev = inputs[editMemberId];
+      const nextInput: Omit<RaportInput, 'updatedAt'> = {
+        memberId: editMemberId,
+        kpiScore: kpiRes.val,
+        kpiNote: editKpiNote,
+        attendanceScore: attRes.val,
+        activenessScore: actRes.val,
+        peerOverrideScore: peerRes.val,
+        individualAttachments: cleanedAttachments,
+        manualUnlocked: editManualUnlocked,
+        otpHash: prev?.otpHash ?? '',
+        otpExpiresAt: prev?.otpExpiresAt ?? 0,
+        otpSentAt: prev?.otpSentAt ?? 0,
+      };
+      const savedInput = await saveSingleRaportInput(period.id, nextInput);
+
+      // Update local state immediately so the table reflects the saved scores right away
+      setInputs((prevMap) => ({
+        ...prevMap,
+        [editMemberId]: savedInput,
+      }));
+
+      if (republishAfterSave) {
+        const computedNext = computeRaportForMember({
+          member,
+          period,
+          input: savedInput,
+          assignments,
+          responses,
+          config,
+        });
+        const snap = buildPublishedSnapshot({
+          computed: computedNext,
+          period,
+          config,
+          branding,
+          existing: publishedMap[editMemberId],
+          publishedBy: currentAdminEmail,
+          manualUnlocked: editManualUnlocked,
+        });
+        await publishRaportSnapshots(period.id, [snap]);
+        setPublishedMap((prevMap) => ({
+          ...prevMap,
+          [editMemberId]: { ...snap, publishedAt: prevMap[editMemberId]?.publishedAt },
+        }));
+      }
+
+      setEditMemberId(null);
+      setEditError(null);
+      onNotify(
+        'success',
+        republishAfterSave
+          ? `Nilai & lampiran "${member.name}" disimpan dan raport terbit diperbarui.`
+          : `Nilai & lampiran "${member.name}" berhasil disimpan.`
+      );
+      void reloadAll(true);
+    } catch (err) {
+      const msg = formatReadableError(err);
+      setEditError(`Gagal menyimpan ke database: ${msg}`);
+      onNotify('error', msg);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  // --- Publish / Unpublish ---
+  const executePublishList = async (targets: ComputedRaport[]) => {
+    setPublishing(true);
+    try {
+      const snapshots = targets.map((computed) =>
+        buildPublishedSnapshot({
+          computed,
+          period,
+          config,
+          branding,
+          existing: publishedMap[computed.member.id],
+          publishedBy: currentAdminEmail,
+          manualUnlocked: Boolean(inputs[computed.member.id]?.manualUnlocked),
+        })
+      );
+      await publishRaportSnapshots(period.id, snapshots);
+      setConfirmPublishTarget(null);
+      setConfirmPublishAll(false);
+      await reloadAll(true);
+      onNotify(
+        'success',
+        targets.length === 1
+          ? `Raport "${targets[0].member.name}" berhasil diterbitkan.`
+          : `${targets.length} raport berhasil diterbitkan.`
+      );
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleUnpublish = async (c: ComputedRaport) => {
+    try {
+      await unpublishRaportSnapshot(period.id, c.member.codeHash);
+      await reloadAll(true);
+      onNotify('success', `Penerbitan raport "${c.member.name}" dibatalkan (kembali ke Draf).`);
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    }
+  };
+
+  const handleToggleManualUnlock = async (c: ComputedRaport) => {
+    const current = Boolean(inputs[c.member.id]?.manualUnlocked);
+    try {
+      await setRaportManualUnlock({
+        periodId: period.id,
+        memberId: c.member.id,
+        codeHash: c.member.codeHash,
+        manualUnlocked: !current,
+        existingInput: inputs[c.member.id],
+        hasPublishedSnapshot: Boolean(publishedMap[c.member.id]),
+      });
+      await reloadAll(true);
+      onNotify(
+        'success',
+        !current
+          ? `Akses raport "${c.member.name}" dibuka manual (tanpa perlu OTP).`
+          : `Akses manual raport "${c.member.name}" dikunci kembali.`
+      );
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    }
+  };
+
+  // --- Send OTP email via Admin Gmail ---
+  const handleSendOtp = async (c: ComputedRaport) => {
+    const email = c.member.email?.trim();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      onNotify('error', `${c.member.name} belum punya email valid. Gunakan tombol "Buka Manual".`);
+      return;
+    }
+    let token = getCachedGmailToken();
+    if (!token) {
+      try {
+        token = await connectGmailWithPopup();
+      } catch (err) {
+        onNotify('error', formatReadableError(err));
+        return;
+      }
+    }
+    setSendingOtpId(c.member.id);
+    try {
+      const otp = generate6DigitOtp();
+      await sendRaportOtpViaGmail({
+        accessToken: token,
+        member: c.member,
+        periodName: period.name,
+        otp,
+        appUrl: appUrl.trim() || window.location.origin,
+      });
+      await saveRaportOtpHash({
+        periodId: period.id,
+        memberId: c.member.id,
+        codeHash: c.member.codeHash,
+        otp,
+        existingInput: inputs[c.member.id],
+        hasPublishedSnapshot: Boolean(publishedMap[c.member.id]),
+      });
+      await reloadAll(true);
+      onNotify('success', `Kode OTP berhasil dikirim ke ${email}.`);
+    } catch (err) {
+      if (err instanceof GmailAuthExpiredError) {
+        clearCachedGmailToken();
+      }
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSendingOtpId(null);
+    }
+  };
+
+  // --- Sync live branding onto all published snapshots ---
+  const handleSyncLogosToPublished = async () => {
+    setSyncingLogos(true);
+    try {
+      const count = await syncBrandingToPublishedRaports(period.id, branding, publishedMap);
+      await reloadAll(true);
+      onNotify('success', `Logo & pengaturan PDF berhasil disinkronkan ke ${count} raport terbit.`);
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSyncingLogos(false);
+    }
+  };
+
+  // --- Preview / Download PDF (always blends latest live branding & logo config) ---
+  const getSnapshotForPdf = (c: ComputedRaport): PublishedRaport => {
+    const existing = publishedMap[c.member.id];
+    if (existing) {
+      return {
+        ...existing,
+        logoDataUrl: branding.logoDataUrl || existing.logoDataUrl || '',
+        logoConfig: resolveLogoDisplayConfig(branding),
+        organizationName: branding.organizationName || existing.organizationName,
+      };
+    }
+    return {
+      ...buildPublishedSnapshot({
+        computed: c,
+        period,
+        config,
+        branding,
+        publishedBy: currentAdminEmail,
+        manualUnlocked: Boolean(inputs[c.member.id]?.manualUnlocked),
+      }),
+      version: 0,
+    };
+  };
+
+  const handlePreviewPdf = async (c: ComputedRaport) => {
+    setBusyPdfMemberId(c.member.id);
+    try {
+      const snap = getSnapshotForPdf(c);
+      const appearancePdf = await buildAppearancePdfOptions(appearanceConfig, appearancePhotos);
+      const blob = await generateRaportPdfBlob(snap, appearancePdf, getPdfCopySubset(copy));
+      if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+      setPdfPreviewUrl(URL.createObjectURL(blob));
+      setPdfPreviewTitle(`${c.member.name} ${publishedMap[c.member.id] ? '(Terbit)' : '(Pratinjau Draf)'}`);
+    } catch (err) {
+      onNotify('error', `Gagal membuat pratinjau PDF: ${formatReadableError(err)}`);
+    } finally {
+      setBusyPdfMemberId(null);
+    }
+  };
+
+  const handleDownloadPdf = async (c: ComputedRaport) => {
+    setBusyPdfMemberId(c.member.id);
+    try {
+      const appearancePdf = await buildAppearancePdfOptions(appearanceConfig, appearancePhotos);
+      await downloadSingleRaportPdf(getSnapshotForPdf(c), appearancePdf, getPdfCopySubset(copy));
+      onNotify('success', `Raport PDF untuk ${c.member.name} berhasil diunduh.`);
+    } catch (err) {
+      onNotify('error', `Gagal mengunduh PDF: ${formatReadableError(err)}`);
+    } finally {
+      setBusyPdfMemberId(null);
+    }
+  };
+
+  const handleDownloadAllZip = async () => {
+    if (computedList.length === 0) return;
+    const targets = computedList.map((c) => getSnapshotForPdf(c));
+    setZipProgress(`Menyiapkan 0 / ${targets.length}...`);
+    try {
+      const appearancePdf = await buildAppearancePdfOptions(appearanceConfig, appearancePhotos);
+      await downloadRaportsZip({
+        periodName: period.name,
+        snapshots: targets,
+        appearancePdf,
+        pdfCopy: getPdfCopySubset(copy),
+        onProgress: (done, total, currentName) => {
+          setZipProgress(`Membuat PDF ${done} / ${total}: ${currentName}...`);
+        },
+      });
+      onNotify('success', `ZIP berisi ${targets.length} raport PDF berhasil diunduh.`);
+    } catch (err) {
+      onNotify('error', `Gagal membuat ZIP: ${formatReadableError(err)}`);
+    } finally {
+      setZipProgress(null);
+    }
+  };
+
+  // --- Export CSV Rekap ---
+  const handleExportRekapCsv = () => {
+    const headers = [
+      'Kode',
+      'Nama',
+      'Jabatan',
+      'Departemen',
+      'Divisi',
+      'KPI Individu',
+      'Kehadiran',
+      'Keaktifan',
+      'Rata-rata Kehadiran & Keaktifan',
+      'Peer Skala 1-5',
+      'Peer (x20)',
+      'Penilai Masuk',
+      'Total Penilai',
+      'Nilai Akhir',
+      'Grade',
+      'Data Belum Lengkap',
+      'Status Penerbitan',
+      'Catatan Atasan',
+    ];
+    const rows = computedList.map((c) => [
+      c.member.code,
+      c.member.name,
+      c.member.role,
+      c.member.department,
+      c.member.division,
+      c.kpiScore !== null ? c.kpiScore.toFixed(2) : '',
+      c.attendanceRaw !== null ? c.attendanceRaw.toFixed(2) : '',
+      c.activenessRaw !== null ? c.activenessRaw.toFixed(2) : '',
+      c.attendanceComponent !== null ? c.attendanceComponent.toFixed(2) : '',
+      c.peerRawMean !== null ? c.peerRawMean.toFixed(2) : '',
+      c.peerScore !== null ? c.peerScore.toFixed(2) : '',
+      c.peerRaterCount,
+      c.peerExpectedCount,
+      c.finalScore !== null ? c.finalScore.toFixed(2) : '',
+      c.grade,
+      c.incompleteData ? `Ya (${c.missingComponents.join(', ')})` : 'Tidak',
+      publishedMap[c.member.id] ? `Terbit (v${publishedMap[c.member.id].version})` : 'Draf',
+      c.kpiNote,
+    ]);
+    downloadCsvFile(`rekap-raport-${period.id}.csv`, headers, rows);
+    onNotify('success', 'CSV rekap raport seluruh anggota berhasil diunduh.');
+  };
+
+  // --- CSV Templates pre-filled with all members ---
+  const handleDownloadKpiTemplate = () => {
+    downloadCsvFile(
+      `template-kpi-${period.id}.csv`,
+      ['kode', 'nama', 'nilai_kpi', 'catatan_atasan'],
+      members.map((m) => [
+        m.code,
+        m.name,
+        inputs[m.id]?.kpiScore ?? '',
+        inputs[m.id]?.kpiNote ?? '',
+      ])
+    );
+    onNotify('success', 'Template KPI (terisi kode & nama semua anggota) berhasil diunduh.');
+  };
+
+  const handleDownloadAttendanceTemplate = () => {
+    downloadCsvFile(
+      `template-kehadiran-${period.id}.csv`,
+      ['kode', 'nama', 'nilai_kehadiran', 'nilai_keaktifan'],
+      members.map((m) => [
+        m.code,
+        m.name,
+        inputs[m.id]?.attendanceScore ?? '',
+        inputs[m.id]?.activenessScore ?? '',
+      ])
+    );
+    onNotify('success', 'Template Kehadiran & Keaktifan berhasil diunduh.');
+  };
+
+  const handleKpiFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setKpiPreview(parseAndValidateKpiCsv(String(reader.result ?? ''), members));
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleAttFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAttPreview(parseAndValidateAttendanceCsv(String(reader.result ?? ''), members));
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleSaveKpiCsv = async () => {
+    if (!kpiPreview) return;
+    const valid = kpiPreview.rows.filter((r) => r.errors.length === 0 && r.matchedMemberId);
+    if (valid.length === 0) {
+      setKpiSaveError('Tidak ada baris KPI valid untuk disimpan.');
+      return;
+    }
+    setKpiSaveError(null);
+    setSavingKpiCsv(true);
+    try {
+      await batchUpsertKpiInputs(
+        period.id,
+        valid.map((r) => ({
+          memberId: r.matchedMemberId!,
+          kpiScore: r.parsedScore,
+          kpiNote: r.catatan_atasan,
+        })),
+        inputs
+      );
+      setKpiPreview(null);
+      await reloadAll(true);
+      onNotify('success', `${valid.length} data KPI berhasil disimpan.`);
+    } catch (err) {
+      const msg = formatReadableError(err);
+      setKpiSaveError(msg);
+      onNotify('error', msg);
+    } finally {
+      setSavingKpiCsv(false);
+    }
+  };
+
+  const handleSaveAttCsv = async () => {
+    if (!attPreview) return;
+    const valid = attPreview.rows.filter((r) => r.errors.length === 0 && r.matchedMemberId);
+    if (valid.length === 0) {
+      setAttSaveError('Tidak ada baris Kehadiran valid untuk disimpan.');
+      return;
+    }
+    setAttSaveError(null);
+    setSavingAttCsv(true);
+    try {
+      await batchUpsertAttendanceInputs(
+        period.id,
+        valid.map((r) => ({
+          memberId: r.matchedMemberId!,
+          attendanceScore: r.parsedAttendance,
+          activenessScore: r.parsedActiveness,
+        })),
+        inputs
+      );
+      setAttPreview(null);
+      await reloadAll(true);
+      onNotify('success', `${valid.length} data Kehadiran & Keaktifan berhasil disimpan.`);
+    } catch (err) {
+      const msg = formatReadableError(err);
+      setAttSaveError(msg);
+      onNotify('error', msg);
+    } finally {
+      setSavingAttCsv(false);
+    }
+  };
+
+  // --- Save Config (weights, grades, OTP) ---
+  const handleSaveConfig = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!weightSumValid) {
+      onNotify('error', `Total bobot harus tepat 100% (saat ini ${weightSum}%).`);
+      return;
+    }
+    setSavingConfig(true);
+    try {
+      await saveRaportConfig(period.id, {
+        useEqualWeights: config.useEqualWeights,
+        weights: config.weights,
+        gradeThresholds: [...config.gradeThresholds].sort((a, b) => b.min - a.min),
+        belowThresholdLabel: config.belowThresholdLabel,
+        kpiDriveUrl: config.kpiDriveUrl,
+        attendanceDriveUrl: config.attendanceDriveUrl,
+        departmentLinks: config.departmentLinks,
+        generalAttachments: config.generalAttachments ?? [],
+        requireOtpForEmailMembers: config.requireOtpForEmailMembers,
+      });
+      await reloadAll(true);
+      onNotify('success', 'Pengaturan bobot, grade, dan OTP berhasil disimpan.');
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  // --- Save Links & General Attachments (independent from weight validation) ---
+  const handleSaveLinks = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!isValidHttpUrl(config.kpiDriveUrl) || !isValidHttpUrl(config.attendanceDriveUrl)) {
+      onNotify('error', 'Tautan Google Drive harus diawali https:// atau http://');
+      return;
+    }
+    for (const [dept, links] of Object.entries(config.departmentLinks)) {
+      if (!isValidHttpUrl(links.kpiUrl) || !isValidHttpUrl(links.attendanceUrl)) {
+        onNotify('error', `Tautan Drive untuk departemen "${dept}" tidak valid.`);
+        return;
+      }
+    }
+    const cleanedGeneral: RaportAttachment[] = [];
+    for (const att of config.generalAttachments ?? []) {
+      const t = att.title.trim();
+      const u = att.url.trim();
+      if (!t && !u) continue;
+      if (!t || !u) {
+        onNotify('error', 'Setiap lampiran umum harus memiliki judul dan tautan URL.');
+        return;
+      }
+      if (!isValidHttpUrl(u)) {
+        onNotify('error', `Tautan lampiran umum "${t}" harus diawali https:// atau http://`);
+        return;
+      }
+      cleanedGeneral.push({
+        id: att.id || `gen-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title: t,
+        url: u,
+        description: att.description?.trim() ?? '',
+        scope: 'general',
+      });
+    }
+
+    setSavingConfig(true);
+    try {
+      await saveRaportConfig(period.id, {
+        useEqualWeights: config.useEqualWeights,
+        weights: config.weights,
+        gradeThresholds: [...config.gradeThresholds].sort((a, b) => b.min - a.min),
+        belowThresholdLabel: config.belowThresholdLabel,
+        kpiDriveUrl: config.kpiDriveUrl,
+        attendanceDriveUrl: config.attendanceDriveUrl,
+        departmentLinks: config.departmentLinks,
+        generalAttachments: cleanedGeneral,
+        requireOtpForEmailMembers: config.requireOtpForEmailMembers,
+      });
+      await reloadAll(true);
+      onNotify('success', 'Tautan dan daftar lampiran umum berhasil disimpan.');
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const updateDeptLink = (dept: string, field: keyof DepartmentDriveLinks, val: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      departmentLinks: {
+        ...prev.departmentLinks,
+        [dept]: {
+          kpiUrl: prev.departmentLinks[dept]?.kpiUrl ?? '',
+          attendanceUrl: prev.departmentLinks[dept]?.attendanceUrl ?? '',
+          [field]: val,
+        },
+      },
+    }));
+  };
+
+  if (loading) {
+    return <ContentCardSkeleton rows={4} />;
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="text-[28px] font-bold text-[#0F2544] tracking-tight">Raport Anggota</h2>
+        <p className="mt-1 text-[16px] text-[#4A5D75]">
+          Kelola nilai, atur aturan penilaian, lalu terbitkan raport dan PDF untuk setiap anggota.
+        </p>
+      </div>
+
+      {/* Sub-navigation capsule pills */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {(
+          [
+            { key: 'rekap', label: `Rekap & Terbit (${members.length})` },
+            { key: 'import', label: 'Impor CSV Nilai' },
+            { key: 'config', label: 'Aturan Nilai & Kode OTP' },
+            { key: 'links', label: 'Lampiran' },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setSubTab(t.key)}
+            className={`min-h-[44px] px-4 rounded-full text-[14px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer press-scale ${
+              subTab === t.key
+                ? 'bg-[#0F2544] text-white shadow-sm'
+                : 'bg-white text-[#334E68] border border-[#0F2544]/10 hover:bg-[#F8FAFC]'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Pre-publish reminder note */}
+      <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs text-[#4A607A] space-y-1">
+        <p className="font-bold text-[#0F2544]">Pengingat Sebelum Diterbitkan:</p>
+        <ul className="list-disc pl-4 space-y-0.5 leading-relaxed">
+          <li>Berkas mentah di Google Drive bisa dibuka semua yang punya tautan — pastikan tidak memuat data peer, kode, atau catatan pribadi orang lain.</li>
+          <li>Pesan ditampilkan apa adanya (tanpa disaring/diperbaiki), jadi pastikan anggota menulis dengan sopan.</li>
+          <li>Penilai yang sedikit membuat penulis pesan lebih mudah ditebak.</li>
+        </ul>
+      </div>
+
+      {/* === SUB TAB 1: REKAP & TERBIT === */}
+      {subTab === 'rekap' && (
+        <div className="space-y-4">
+          {/* Summary KPI */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-[#DCE3EC] rounded-2xl p-4">
+              <p className="text-xs text-[#64748B]">Total Anggota</p>
+              <p className="mt-1 text-2xl font-mono font-bold text-[#0F2544] tabular-nums">{stats.total}</p>
+            </div>
+            <div className="bg-white border border-[#DCE3EC] rounded-2xl p-4">
+              <p className="text-xs text-[#64748B]">Sudah Terbit</p>
+              <p className="mt-1 text-2xl font-mono font-bold text-[#0D9488] tabular-nums">{stats.published}</p>
+            </div>
+            <div className="bg-white border border-[#DCE3EC] rounded-2xl p-4">
+              <p className="text-xs text-[#64748B]">Masih Draf</p>
+              <p className="mt-1 text-2xl font-mono font-bold text-[#4A607A] tabular-nums">{stats.draft}</p>
+            </div>
+            <div className="bg-white border border-[#DCE3EC] rounded-2xl p-4">
+              <p className="text-xs text-[#64748B]">Data Belum Lengkap</p>
+              <p className="mt-1 text-2xl font-mono font-bold text-[#B45309] tabular-nums">{stats.incomplete}</p>
+            </div>
+          </div>
+
+          {zipProgress && (
+            <div className="p-3 rounded-xl bg-[#ECFDF9] border border-[#99F6E4] text-xs font-semibold text-[#0B6B63]">
+              {zipProgress}
+            </div>
+          )}
+
+          {/* Toolbar */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari nama, kode, dept..."
+                  className="w-full sm:w-60 min-h-[40px] pl-9 pr-3 rounded-xl border border-[#CBD5E1] bg-white text-sm"
+                />
+              </div>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                className="min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs sm:text-sm font-medium text-[#0F2544]"
+              >
+                <option value="all">Semua ({stats.total})</option>
+                <option value="published">Terbit ({stats.published})</option>
+                <option value="draft">Draf ({stats.draft})</option>
+                <option value="incomplete">Data Belum Lengkap ({stats.incomplete})</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {stats.published > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingLogos}
+                  onClick={handleSyncLogosToPublished}
+                  className="min-h-[40px] px-3 rounded-xl border border-[#0D9488] bg-[#ECFDF9] hover:bg-[#CCFBF1] text-[#0B6B63] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  title="Sinkronkan logo IFL & pengaturan tampilan PDF terbaru ke seluruh raport terbit"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingLogos ? 'animate-spin' : ''}`} />
+                  <span>{syncingLogos ? 'Menyinkronkan...' : 'Sinkron Logo'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={computedList.length === 0}
+                onClick={handleExportRekapCsv}
+                className="min-h-[40px] px-3.5 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F2544] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-4 h-4" />
+                <span>Ekspor Rekap CSV</span>
+              </button>
+              <button
+                type="button"
+                disabled={computedList.length === 0 || Boolean(zipProgress)}
+                onClick={handleDownloadAllZip}
+                className="min-h-[40px] px-3.5 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F2544] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <FileArchive className="w-4 h-4" />
+                <span>{zipProgress ? 'Membuat ZIP...' : 'Unduh Semua PDF (ZIP)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={computedList.length === 0 || publishing}
+                onClick={() => setConfirmPublishAll(true)}
+                className="min-h-[40px] px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-4 h-4" />
+                <span>Terbitkan Semua</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-white border border-[#DCE3EC] rounded-2xl overflow-hidden">
+            {members.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#64748B]">
+                Belum ada anggota. Impor <span className="font-mono text-xs">anggota.csv</span> terlebih dahulu.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] text-xs font-semibold text-[#4A607A]">
+                    <tr>
+                      <th className="py-3 px-4">Anggota</th>
+                      <th className="py-3 px-3 text-right">KPI</th>
+                      <th className="py-3 px-3 text-right">Kehadiran</th>
+                      <th className="py-3 px-3 text-right">Peer (×20)</th>
+                      <th className="py-3 px-3 text-right">Akhir / Grade</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EDF2F7]">
+                    {filteredList.map((c) => {
+                      const pub = publishedMap[c.member.id];
+                      const inp = inputs[c.member.id];
+                      const hasChanges = hasUnpublishedRaportChanges(c, pub);
+                      const hasEmail = Boolean(
+                        c.member.email?.trim() && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.member.email.trim())
+                      );
+                      const isManual = Boolean(inp?.manualUnlocked || pub?.manualUnlocked);
+                      const isBusyPdf = busyPdfMemberId === c.member.id;
+
+                      return (
+                        <tr key={c.member.id} className="hover:bg-[#F8FAFC]">
+                          <td className="py-3 px-4 min-w-[200px]">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(c)}
+                              className="text-left group cursor-pointer"
+                            >
+                              <p className="font-semibold text-[#0F2544] group-hover:text-[#0D9488] transition-colors">
+                                {c.member.name}
+                              </p>
+                              <p className="text-[11px] text-[#64748B]">
+                                <span className="font-mono">{c.member.code}</span>
+                                {c.member.role ? ` · ${c.member.role}` : ''}
+                                {c.member.department ? ` · ${c.member.department}` : ''}
+                              </p>
+                              <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#0D9488]">
+                                <Edit3 className="w-3 h-3" />
+                                <span>
+                                  Edit nilai
+                                  {c.resolvedAttachments.length > 0
+                                    ? ` · ${c.resolvedAttachments.length} lampiran`
+                                    : ''}
+                                </span>
+                              </span>
+                            </button>
+                          </td>
+                          <td
+                            onClick={() => openEditModal(c)}
+                            className="py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:text-[#0D9488]"
+                            title="Klik untuk mengedit nilai KPI"
+                          >
+                            {formatRaportScore(c.kpiScore)}
+                          </td>
+                          <td
+                            onClick={() => openEditModal(c)}
+                            className="py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:text-[#0D9488]"
+                            title="Klik untuk mengedit Kehadiran & Keaktifan"
+                          >
+                            {formatRaportScore(c.attendanceComponent)}
+                          </td>
+                          <td
+                            onClick={() => openEditModal(c)}
+                            className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap cursor-pointer hover:text-[#0D9488]"
+                            title="Klik untuk menyesuaikan nilai Peer"
+                          >
+                            <span>{formatRaportScore(c.peerScore)}</span>
+                            <span className="block text-[10px] text-[#64748B]">
+                              {c.peerOverridden
+                                ? 'Manual'
+                                : `${c.peerRaterCount}/${c.peerExpectedCount}`}
+                            </span>
+                          </td>
+                          <td
+                            onClick={() => openEditModal(c)}
+                            className="py-3 px-3 text-right whitespace-nowrap cursor-pointer"
+                            title="Klik untuk mengedit nilai"
+                          >
+                            <span className="font-mono font-bold text-[#0F2544] tabular-nums">
+                              {formatRaportScore(c.finalScore)}
+                            </span>
+                            <span className="block text-[11px] font-semibold text-[#0D9488]">
+                              {c.grade}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap text-[11px]">
+                            {pub ? (
+                              <span className="inline-flex items-center gap-1 font-semibold text-[#0F766E]">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Terbit v{pub.version}</span>
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-[#64748B]">Draf</span>
+                            )}
+                            {hasChanges && (
+                              <span className="block text-[10px] font-semibold text-[#B45309] mt-0.5">
+                                Ada perubahan (terbit ulang)
+                              </span>
+                            )}
+                            {c.incompleteData && (
+                              <span
+                                className="flex items-center gap-1 text-[#B45309] font-medium mt-0.5"
+                                title={`Komponen kosong: ${c.missingComponents.join(', ')}`}
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                                <span>Data belum lengkap</span>
+                              </span>
+                            )}
+                            {config.requireOtpForEmailMembers && pub && (
+                              <span className="block text-[10px] text-[#64748B] mt-0.5">
+                                {isManual
+                                  ? 'Dibuka manual'
+                                  : hasEmail
+                                    ? pub.otpHash
+                                      ? 'OTP terkirim'
+                                      : 'Perlu OTP'
+                                    : 'Tanpa email'}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(c)}
+                                className="min-h-[30px] px-2 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F2544] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                title="Edit nilai, catatan & lampiran individu"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusyPdf}
+                                onClick={() => handlePreviewPdf(c)}
+                                className="min-h-[30px] w-[30px] rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F2544] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+                                title="Pratinjau PDF"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusyPdf}
+                                onClick={() => handleDownloadPdf(c)}
+                                className="min-h-[30px] w-[30px] rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0D9488] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+                                title="Unduh PDF"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                              {pub ? (
+                                <>
+                                  {config.requireOtpForEmailMembers && hasEmail && !isManual && (
+                                    <button
+                                      type="button"
+                                      disabled={sendingOtpId === c.member.id}
+                                      onClick={() => handleSendOtp(c)}
+                                      className="min-h-[30px] px-2 rounded-lg bg-[#0F2544] hover:bg-[#17345D] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                      title="Kirim kode OTP ke email anggota"
+                                    >
+                                      <Mail className="w-3 h-3" />
+                                      <span>{sendingOtpId === c.member.id ? '...' : 'OTP'}</span>
+                                    </button>
+                                  )}
+                                  {config.requireOtpForEmailMembers && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleManualUnlock(c)}
+                                      className="min-h-[30px] px-2 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#334E68] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                      title={isManual ? 'Kunci akses manual' : 'Buka akses manual tanpa OTP'}
+                                    >
+                                      {isManual ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnpublish(c)}
+                                    className="min-h-[30px] px-2 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[#B91C1C] text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={publishing}
+                                  onClick={() => {
+                                    if (c.incompleteData) setConfirmPublishTarget(c);
+                                    else executePublishList([c]);
+                                  }}
+                                  className="min-h-[30px] px-2.5 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  Terbit
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* === SUB TAB 2: IMPOR CSV NILAI === */}
+      {subTab === 'import' && (
+        <div className="space-y-6">
+          {/* KPI CSV */}
+          <section className="bg-white border border-[#DCE3EC] rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F2544]">1. Impor KPI Individu (CSV)</h3>
+                <p className="mt-1 text-xs sm:text-sm text-[#4A607A] leading-relaxed">
+                  Kolom: <span className="font-mono text-xs">kode, nama, nilai_kpi, catatan_atasan</span>.
+                  Alur: Executive Director menilai Direktur, Direktur menilai Manajer, Manajer menilai Staf.
+                  Catatan boleh berisi koma dan baris baru.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={members.length === 0}
+                  onClick={handleDownloadKpiTemplate}
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F2544] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Unduh Template KPI</span>
+                </button>
+                <label className="min-h-[40px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>Pilih CSV KPI</span>
+                  <input type="file" accept=".csv,text/csv" className="hidden" onChange={handleKpiFile} />
+                </label>
+              </div>
+            </div>
+
+            {kpiPreview && (
+              <div className="space-y-3 pt-2">
+                {kpiSaveError && (
+                  <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2" role="alert">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>Gagal menyimpan KPI: {kpiSaveError}</span>
+                  </div>
+                )}
+                {kpiPreview.headerError ? (
+                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{kpiPreview.headerError}</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs">
+                      <div className="flex flex-wrap items-center gap-4 font-semibold">
+                        <span className="text-[#0F766E]">
+                          {kpiPreview.rows.filter((r) => r.errors.length === 0).length} valid
+                        </span>
+                        {kpiPreview.errorCount > 0 && (
+                          <span className="text-[#B91C1C]">{kpiPreview.errorCount} error</span>
+                        )}
+                        {kpiPreview.warningCount > 0 && (
+                          <span className="text-[#B45309]">{kpiPreview.warningCount} peringatan</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setKpiPreview(null)}
+                          className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] text-[#334E68] cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingKpiCsv}
+                          onClick={handleSaveKpiCsv}
+                          className="min-h-[34px] px-4 rounded-lg bg-[#0D9488] text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {savingKpiCsv ? 'Menyimpan...' : 'Simpan Baris Valid'}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-64 overflow-auto border border-[#DCE3EC] rounded-xl">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] sticky top-0">
+                          <tr>
+                            <th className="py-2 px-3">Baris</th>
+                            <th className="py-2 px-3">Kode</th>
+                            <th className="py-2 px-3">Nama</th>
+                            <th className="py-2 px-3 text-right">KPI</th>
+                            <th className="py-2 px-3">Validasi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EDF2F7]">
+                          {kpiPreview.rows.map((r) => (
+                            <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/60' : ''}>
+                              <td className="py-2 px-3 font-mono">{r.rowIndex}</td>
+                              <td className="py-2 px-3 font-mono font-semibold">{r.kode}</td>
+                              <td className="py-2 px-3">{r.nama}</td>
+                              <td className="py-2 px-3 text-right font-mono">{r.nilai_kpi || '—'}</td>
+                              <td className="py-2 px-3">
+                                {r.errors.length > 0 ? (
+                                  <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
+                                ) : r.warnings.length > 0 ? (
+                                  <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
+                                ) : (
+                                  <span className="text-[#0F766E] font-medium">Siap</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Kehadiran & Keaktifan CSV */}
+          <section className="bg-white border border-[#DCE3EC] rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F2544]">2. Impor Kehadiran &amp; Keaktifan (CSV)</h3>
+                <p className="mt-1 text-xs sm:text-sm text-[#4A607A]">
+                  Kolom: <span className="font-mono text-xs">kode, nama, nilai_kehadiran, nilai_keaktifan</span>.
+                  Nilai komponen dihitung otomatis dari rata-rata keduanya (skala 0–100).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={members.length === 0}
+                  onClick={handleDownloadAttendanceTemplate}
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F2544] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Unduh Template Kehadiran</span>
+                </button>
+                <label className="min-h-[40px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>Pilih CSV Kehadiran</span>
+                  <input type="file" accept=".csv,text/csv" className="hidden" onChange={handleAttFile} />
+                </label>
+              </div>
+            </div>
+
+            {attPreview && (
+              <div className="space-y-3 pt-2">
+                {attSaveError && (
+                  <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2" role="alert">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>Gagal menyimpan Kehadiran &amp; Keaktifan: {attSaveError}</span>
+                  </div>
+                )}
+                {attPreview.headerError ? (
+                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{attPreview.headerError}</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs">
+                      <div className="flex flex-wrap items-center gap-4 font-semibold">
+                        <span className="text-[#0F766E]">
+                          {attPreview.rows.filter((r) => r.errors.length === 0).length} valid
+                        </span>
+                        {attPreview.errorCount > 0 && (
+                          <span className="text-[#B91C1C]">{attPreview.errorCount} error</span>
+                        )}
+                        {attPreview.warningCount > 0 && (
+                          <span className="text-[#B45309]">{attPreview.warningCount} peringatan</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setAttPreview(null)}
+                          className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] text-[#334E68] cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingAttCsv}
+                          onClick={handleSaveAttCsv}
+                          className="min-h-[34px] px-4 rounded-lg bg-[#0D9488] text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {savingAttCsv ? 'Menyimpan...' : 'Simpan Baris Valid'}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-64 overflow-auto border border-[#DCE3EC] rounded-xl">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] sticky top-0">
+                          <tr>
+                            <th className="py-2 px-3">Baris</th>
+                            <th className="py-2 px-3">Kode</th>
+                            <th className="py-2 px-3">Nama</th>
+                            <th className="py-2 px-3 text-right">Hadir</th>
+                            <th className="py-2 px-3 text-right">Aktif</th>
+                            <th className="py-2 px-3">Validasi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EDF2F7]">
+                          {attPreview.rows.map((r) => (
+                            <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/60' : ''}>
+                              <td className="py-2 px-3 font-mono">{r.rowIndex}</td>
+                              <td className="py-2 px-3 font-mono font-semibold">{r.kode}</td>
+                              <td className="py-2 px-3">{r.nama}</td>
+                              <td className="py-2 px-3 text-right font-mono">{r.nilai_kehadiran || '—'}</td>
+                              <td className="py-2 px-3 text-right font-mono">{r.nilai_keaktifan || '—'}</td>
+                              <td className="py-2 px-3">
+                                {r.errors.length > 0 ? (
+                                  <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
+                                ) : r.warnings.length > 0 ? (
+                                  <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
+                                ) : (
+                                  <span className="text-[#0F766E] font-medium">Siap</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* === SUB TAB 3: BOBOT, GRADE & OTP === */}
+      {subTab === 'config' && (
+        <form noValidate onSubmit={handleSaveConfig} className="space-y-6">
+          {/* Weights */}
+          <section className="bg-white border border-[#DCE3EC] rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-bold text-[#0F2544]">Bobot Komponen Nilai Akhir</h3>
+                <p className="mt-0.5 text-xs text-[#64748B]">
+                  Komponen tanpa data tidak pernah dihitung 0 — bobot dinormalisasi otomatis dari komponen yang tersedia.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={savingConfig || !weightSumValid}
+                className="min-h-[40px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Save className="w-4 h-4" />
+                <span>{savingConfig ? 'Menyimpan...' : 'Simpan Pengaturan'}</span>
+              </button>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-sm font-medium text-[#0F2544] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.useEqualWeights}
+                onChange={(e) => setConfig((prev) => ({ ...prev, useEqualWeights: e.target.checked }))}
+                className="rounded border-[#CBD5E1] text-[#0D9488]"
+              />
+              <span>Gunakan bobot sama (masing-masing 1/3 atau 33,33%)</span>
+            </label>
+
+            {!config.useEqualWeights && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {(
+                    [
+                      { key: 'kpi', label: 'KPI Individu (%)' },
+                      { key: 'attendance', label: 'Kehadiran & Keaktifan (%)' },
+                      { key: 'peer', label: 'Peer Assessment (%)' },
+                    ] as const
+                  ).map((f) => (
+                    <div key={f.key}>
+                      <label className="block text-xs font-semibold text-[#334E68] mb-1">
+                        {f.label}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={100}
+                        value={config.weights[f.key]}
+                        onChange={(e) =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            weights: { ...prev.weights, [f.key]: Number(e.target.value) || 0 },
+                          }))
+                        }
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <p className={`text-xs font-semibold ${weightSumValid ? 'text-[#0F766E]' : 'text-[#B91C1C]'}`}>
+                  Total bobot: {formatWeightPct(weightSum, false)}{' '}
+                  {!weightSumValid && '(harus tepat 100%)'}
+                </p>
+              </div>
+            )}
+          </section>
+
+          {/* Grade Thresholds */}
+          <section className="bg-white border border-[#DCE3EC] rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F2544]">Batas Bawah Grade</h3>
+                <p className="mt-0.5 text-xs text-[#64748B]">
+                  Penentuan grade tidak membulatkan nilai ke atas (mis. 89,99 tetap di bawah 90).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    gradeThresholds: [...prev.gradeThresholds, { label: 'Grade Baru', min: 50 }],
+                  }))
+                }
+                className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#0F2544] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah</span>
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {config.gradeThresholds.map((t: GradeThreshold, idx: number) => (
+                <div key={idx} className="flex items-center gap-2.5">
+                  <span className="text-xs font-mono text-[#64748B] w-8">&ge;</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.01"
+                    value={t.min}
+                    onChange={(e) => {
+                      const next = [...config.gradeThresholds];
+                      next[idx] = { ...t, min: Number(e.target.value) || 0 };
+                      setConfig((prev) => ({ ...prev, gradeThresholds: next }));
+                    }}
+                    className="w-24 min-h-[38px] px-2.5 rounded-lg border border-[#CBD5E1] font-mono text-sm"
+                  />
+                  <input
+                    value={t.label}
+                    onChange={(e) => {
+                      const next = [...config.gradeThresholds];
+                      next[idx] = { ...t, label: e.target.value };
+                      setConfig((prev) => ({ ...prev, gradeThresholds: next }));
+                    }}
+                    className="flex-1 min-h-[38px] px-3 rounded-lg border border-[#CBD5E1] text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={config.gradeThresholds.length <= 1}
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        gradeThresholds: prev.gradeThresholds.filter((_, i) => i !== idx),
+                      }))
+                    }
+                    className="w-9 h-9 rounded-lg border border-[#FECACA] text-[#B91C1C] flex items-center justify-center cursor-pointer disabled:opacity-40"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+              <div className="flex items-center gap-2.5 pt-1">
+                <span className="text-xs font-mono text-[#64748B] w-8">&lt;</span>
+                <span className="w-24 px-2.5 text-sm font-mono text-[#64748B]">
+                  {Math.min(...config.gradeThresholds.map((t) => t.min))}
+                </span>
+                <input
+                  value={config.belowThresholdLabel}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, belowThresholdLabel: e.target.value }))}
+                  className="flex-1 min-h-[38px] px-3 rounded-lg border border-[#CBD5E1] text-sm"
+                  placeholder="Label di bawah batas terendah"
+                />
+                <div className="w-9" />
+              </div>
+            </div>
+          </section>
+
+          {/* OTP Gate Setting */}
+          <section className="bg-white border border-[#DCE3EC] rounded-2xl p-5 sm:p-6 space-y-3">
+            <h3 className="text-base font-bold text-[#0F2544] flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#0D9488]" />
+              <span>Verifikasi OTP Email Saat Membuka Raport</span>
+            </h3>
+            <label className="inline-flex items-start gap-2.5 text-sm text-[#0F2544] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.requireOtpForEmailMembers}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, requireOtpForEmailMembers: e.target.checked }))
+                }
+                className="mt-1 rounded border-[#CBD5E1] text-[#0D9488]"
+              />
+              <span>
+                Wajibkan kode OTP 6 digit untuk anggota yang memiliki email terdaftar (anggota tanpa email tetap dibukakan manual oleh admin).
+              </span>
+            </label>
+            <div className="pt-2 max-w-md">
+              <label className="block text-xs font-semibold text-[#334E68] mb-1">
+                Tautan Aplikasi pada Email OTP
+              </label>
+              <input
+                type="url"
+                value={appUrl}
+                onChange={(e) => setAppUrl(e.target.value)}
+                className="w-full min-h-[38px] px-3 rounded-lg border border-[#CBD5E1] font-mono text-xs"
+              />
+            </div>
+            <p className="text-xs text-[#64748B] leading-relaxed">
+              Pada paket Firebase saat ini, pengiriman email OTP dilakukan langsung dari akun Gmail
+              admin lewat tombol <strong>OTP</strong> di tabel Rekap &amp; Terbit (atau Anda dapat
+              membuka raport secara manual lewat tombol kunci/gembok).
+            </p>
+          </section>
+        </form>
+      )}
+
+      {/* === SUB TAB 4: LAMPIRAN UMUM & DRIVE === */}
+      {subTab === 'links' && (
+        <form noValidate onSubmit={handleSaveLinks} className="bg-white border border-[#DCE3EC] rounded-2xl p-5 sm:p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-base font-bold text-[#0F2544] flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-[#0D9488]" />
+                <span>Lampiran Umum Raport (Opsional)</span>
+              </h3>
+              <p className="mt-0.5 text-xs text-[#64748B] leading-relaxed">
+                Seluruh lampiran ditampilkan di bagian paling akhir raport PDF. Anda dapat menambahkan tautan umum di sini,
+                atau menambahkan lampiran khusus per anggota lewat tombol <strong>Edit nilai</strong> di tabel Rekap &amp; Terbit.
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={savingConfig}
+              className="min-h-[40px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <Save className="w-4 h-4" />
+              <span>{savingConfig ? 'Menyimpan...' : 'Simpan Lampiran'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#334E68] mb-1.5">
+                Tautan Umum Berkas Mentah KPI (opsional)
+              </label>
+              <input
+                type="url"
+                placeholder="https://drive.google.com/..."
+                value={config.kpiDriveUrl}
+                onChange={(e) => setConfig((prev) => ({ ...prev, kpiDriveUrl: e.target.value }))}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-xs sm:text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#334E68] mb-1.5">
+                Tautan Umum Kehadiran &amp; Keaktifan (opsional)
+              </label>
+              <input
+                type="url"
+                placeholder="https://drive.google.com/..."
+                value={config.attendanceDriveUrl}
+                onChange={(e) => setConfig((prev) => ({ ...prev, attendanceDriveUrl: e.target.value }))}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-xs sm:text-sm"
+              />
+            </div>
+          </div>
+
+          {/* General custom optional attachments */}
+          <div className="pt-4 border-t border-[#EDF2F7] space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-[#0F2544]">Lampiran Umum Tambahan (Opsional)</h4>
+                <p className="text-xs text-[#64748B]">
+                  Contoh: Rekapitulasi Program Kerja, Dokumentasi Periode, atau Panduan Evaluasi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    generalAttachments: [
+                      ...(prev.generalAttachments ?? []),
+                      {
+                        id: `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        title: '',
+                        url: '',
+                        description: '',
+                        scope: 'general',
+                      },
+                    ],
+                  }))
+                }
+                className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F2544] inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Lampiran</span>
+              </button>
+            </div>
+
+            {(config.generalAttachments ?? []).length === 0 ? (
+              <p className="text-xs text-[#64748B] italic">Belum ada lampiran umum tambahan.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {(config.generalAttachments ?? []).map((att, idx) => (
+                  <div
+                    key={att.id}
+                    className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] grid grid-cols-1 md:grid-cols-12 gap-2.5 items-start"
+                  >
+                    <input
+                      value={att.title}
+                      placeholder="Judul lampiran"
+                      onChange={(e) => {
+                        const next = [...(config.generalAttachments ?? [])];
+                        next[idx] = { ...att, title: e.target.value };
+                        setConfig((prev) => ({ ...prev, generalAttachments: next }));
+                      }}
+                      className="md:col-span-3 min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                    />
+                    <input
+                      type="url"
+                      value={att.url}
+                      placeholder="https://drive.google.com/..."
+                      onChange={(e) => {
+                        const next = [...(config.generalAttachments ?? [])];
+                        next[idx] = { ...att, url: e.target.value };
+                        setConfig((prev) => ({ ...prev, generalAttachments: next }));
+                      }}
+                      className="md:col-span-4 min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                    />
+                    <input
+                      value={att.description ?? ''}
+                      placeholder="Keterangan singkat (opsional)"
+                      onChange={(e) => {
+                        const next = [...(config.generalAttachments ?? [])];
+                        next[idx] = { ...att, description: e.target.value };
+                        setConfig((prev) => ({ ...prev, generalAttachments: next }));
+                      }}
+                      className="md:col-span-4 min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          generalAttachments: (prev.generalAttachments ?? []).filter((_, i) => i !== idx),
+                        }))
+                      }
+                      className="md:col-span-1 h-9 rounded-lg border border-[#FECACA] bg-white text-[#B91C1C] flex items-center justify-center cursor-pointer"
+                      aria-label="Hapus lampiran umum"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {departments.length > 0 && (
+            <div className="pt-4 border-t border-[#EDF2F7] space-y-3">
+              <h4 className="text-sm font-bold text-[#0F2544]">Tautan Khusus per Departemen (Opsional)</h4>
+              <div className="space-y-3">
+                {departments.map((dept) => (
+                  <div key={dept} className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                    <div className="md:col-span-3 text-xs font-bold text-[#0F2544]">{dept}</div>
+                    <input
+                      type="url"
+                      placeholder="KPI khusus dept (opsional)"
+                      value={config.departmentLinks[dept]?.kpiUrl ?? ''}
+                      onChange={(e) => updateDeptLink(dept, 'kpiUrl', e.target.value)}
+                      className="md:col-span-4 min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                    />
+                    <input
+                      type="url"
+                      placeholder="Kehadiran khusus dept (opsional)"
+                      value={config.departmentLinks[dept]?.attendanceUrl ?? ''}
+                      onChange={(e) => updateDeptLink(dept, 'attendanceUrl', e.target.value)}
+                      className="md:col-span-5 min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </form>
+      )}
+
+      {/* === MODAL: EDIT SINGLE MEMBER VALUES === */}
+      {editMemberId && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#09182E]/45 animate-backdrop-fade"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            noValidate
+            onSubmit={(e) => handleSaveSingleEdit(e, Boolean(publishedMap[editMemberId]))}
+            className="w-full max-w-2xl glass-modal animate-sheet-up rounded-t-[28px] sm:rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F2544]">
+                  Edit Nilai &amp; Lampiran Raport
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  {members.find((m) => m.id === editMemberId)?.name}
+                  {publishedMap[editMemberId] ? ` · Sudah Terbit (v${publishedMap[editMemberId].version})` : ' · Draf'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditMemberId(null)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5A708B] hover:bg-[#F4F7FA] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Live score summary */}
+            {liveEditPreview && (
+              <div className="p-3.5 rounded-xl bg-[#0F2544] text-white flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-[#5EEAD4] font-semibold">
+                    Pratinjau Nilai Akhir
+                  </p>
+                  <p className="text-xs text-white/75 mt-0.5 font-mono">{liveEditPreview.formulaText}</p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-2xl font-mono font-bold tabular-nums leading-none">
+                    {formatRaportScore(liveEditPreview.finalScore)}
+                  </p>
+                  <p className="text-[11px] font-semibold text-[#5EEAD4] mt-1">{liveEditPreview.grade}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#334E68] mb-1">KPI (0–100)</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Kosongkan jika kosong"
+                  value={editKpi}
+                  onChange={(e) => setEditKpi(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#334E68] mb-1">Kehadiran (0–100)</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0–100"
+                  value={editAttendance}
+                  onChange={(e) => setEditAttendance(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#334E68] mb-1">Keaktifan (0–100)</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0–100"
+                  value={editActiveness}
+                  onChange={(e) => setEditActiveness(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#334E68] mb-1">
+                  Peer (0–100, opsional)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder={
+                    liveEditPreview?.peerAutoScore !== null && liveEditPreview?.peerAutoScore !== undefined
+                      ? `Auto: ${formatRaportScore(liveEditPreview.peerAutoScore)}`
+                      : 'Otomatis'
+                  }
+                  value={editPeerOverride}
+                  onChange={(e) => setEditPeerOverride(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                />
+                {editPeerOverride.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setEditPeerOverride('')}
+                    className="mt-1 text-[10px] font-semibold text-[#0D9488] hover:underline cursor-pointer"
+                  >
+                    Kembalikan ke otomatis
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#334E68] mb-1">
+                Catatan Atasan (ditampilkan apa adanya)
+              </label>
+              <textarea
+                rows={3}
+                value={editKpiNote}
+                onChange={(e) => setEditKpiNote(e.target.value)}
+                placeholder="Catatan KPI dari atasan..."
+                className="w-full rounded-xl border border-[#CBD5E1] p-3 text-sm leading-relaxed"
+              />
+            </div>
+
+            {/* Individual Attachments (Optional) */}
+            <div className="pt-3 border-t border-[#EDF2F7] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-[#0F2544]">
+                    Lampiran Khusus Individu (Opsional)
+                  </h4>
+                  <p className="text-[11px] text-[#64748B]">
+                    Tampil di bagian akhir PDF milik anggota ini saja (mis. sertifikat, berkas KPI pribadi).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditIndividualAttachments((prev) => [
+                      ...prev,
+                      {
+                        id: `ind-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        title: '',
+                        url: '',
+                        description: '',
+                        scope: 'individual',
+                      },
+                    ])
+                  }
+                  className="min-h-[32px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-semibold text-[#0F2544] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah</span>
+                </button>
+              </div>
+              {editIndividualAttachments.length === 0 ? (
+                <p className="text-[11px] text-[#64748B] italic">Tidak ada lampiran khusus individu.</p>
+              ) : (
+                <div className="space-y-2">
+                  {editIndividualAttachments.map((att, idx) => (
+                    <div
+                      key={att.id}
+                      className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                    >
+                      <input
+                        value={att.title}
+                        placeholder="Judul (mis. Sertifikat)"
+                        onChange={(e) => {
+                          const next = [...editIndividualAttachments];
+                          next[idx] = { ...att, title: e.target.value };
+                          setEditIndividualAttachments(next);
+                        }}
+                        className="sm:col-span-4 min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                      />
+                      <input
+                        type="url"
+                        value={att.url}
+                        placeholder="https://drive.google.com/..."
+                        onChange={(e) => {
+                          const next = [...editIndividualAttachments];
+                          next[idx] = { ...att, url: e.target.value };
+                          setEditIndividualAttachments(next);
+                        }}
+                        className="sm:col-span-4 min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                      />
+                      <input
+                        value={att.description ?? ''}
+                        placeholder="Keterangan"
+                        onChange={(e) => {
+                          const next = [...editIndividualAttachments];
+                          next[idx] = { ...att, description: e.target.value };
+                          setEditIndividualAttachments(next);
+                        }}
+                        className="sm:col-span-3 min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditIndividualAttachments((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="sm:col-span-1 h-8 rounded-lg border border-[#FECACA] bg-white text-[#B91C1C] flex items-center justify-center cursor-pointer"
+                        aria-label="Hapus lampiran individu"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-[#334E68] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editManualUnlocked}
+                onChange={(e) => setEditManualUnlocked(e.target.checked)}
+              />
+              <span>Izinkan anggota ini membuka raport tanpa OTP (buka manual)</span>
+            </label>
+
+            {editError && (
+              <div
+                className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-medium text-[#991B1B] flex items-start gap-2"
+                role="alert"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{editError}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#EDF2F7]">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditMemberId(null);
+                  setEditError(null);
+                }}
+                className="min-h-[40px] px-4 rounded-xl border border-[#CBD5E1] text-xs font-semibold text-[#334E68] cursor-pointer"
+              >
+                Batal
+              </button>
+              {publishedMap[editMemberId] ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => handleSaveSingleEdit(null, false)}
+                    className="min-h-[40px] px-4 rounded-xl border border-[#0F2544] bg-white hover:bg-[#F8FAFC] text-[#0F2544] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingEdit ? 'Menyimpan...' : 'Simpan Draf Saja'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingEdit ? 'Memperbarui...' : 'Simpan & Perbarui Terbit'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {savingEdit ? 'Menyimpan...' : 'Simpan Nilai'}
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* === MODAL: PDF PREVIEW === */}
+      {pdfPreviewUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#09182E]/50 animate-backdrop-fade"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-4xl h-[92dvh] sm:h-[90vh] glass-modal animate-sheet-up rounded-t-[28px] sm:rounded-[28px] overflow-hidden flex flex-col">
+            <div className="px-5 py-3.5 border-b border-[#DCE3EC] flex items-center justify-between gap-3">
+              <h3 className="text-sm sm:text-base font-bold text-[#0F2544] truncate">
+                Pratinjau PDF · {pdfPreviewTitle}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(pdfPreviewUrl);
+                  setPdfPreviewUrl(null);
+                }}
+                className="w-9 h-9 rounded-lg flex items-center justify-center text-[#5A708B] hover:bg-[#F4F7FA] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <iframe title="Pratinjau Raport PDF" src={pdfPreviewUrl} className="flex-1 w-full bg-[#E2E8F0]" />
+          </div>
+        </div>
+      )}
+
+      {/* Confirm single incomplete publish */}
+      <ConfirmModal
+        open={Boolean(confirmPublishTarget)}
+        title="Terbitkan Raport dengan Data Belum Lengkap?"
+        description={
+          confirmPublishTarget
+            ? `Raport "${confirmPublishTarget.member.name}" belum memiliki data: ${confirmPublishTarget.missingComponents.join(', ')}. Komponen kosong TIDAK dihitung 0 dan nilai akhir dihitung dari komponen yang tersedia. Lanjutkan menerbitkan?`
+            : ''
+        }
+        confirmLabel="Ya, Tetap Terbitkan"
+        loading={publishing}
+        onConfirm={() => confirmPublishTarget && executePublishList([confirmPublishTarget])}
+        onCancel={() => setConfirmPublishTarget(null)}
+      />
+
+      {/* Confirm bulk publish all */}
+      <ConfirmModal
+        open={confirmPublishAll}
+        title="Terbitkan Raport Semua Anggota?"
+        description={
+          stats.incomplete > 0
+            ? `Akan menerbitkan ${computedList.length} raport (termasuk ${stats.incomplete} anggota dengan "Data belum lengkap" yang dihitung hanya dari komponen tersedia). Pesan rekan akan diacak secara anonim dan salinan tetap disimpan saat terbit.`
+            : `Akan menerbitkan ${computedList.length} raport sekaligus. Salinan tetap nilai, bobot, grade, dan pesan rekan anonim teracak akan disimpan.`
+        }
+        confirmLabel="Ya, Terbitkan Semua"
+        loading={publishing}
+        onConfirm={() => executePublishList(computedList)}
+        onCancel={() => setConfirmPublishAll(false)}
+      />
+    </div>
+  );
+}

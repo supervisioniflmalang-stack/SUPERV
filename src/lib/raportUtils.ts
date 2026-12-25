@@ -1,0 +1,797 @@
+import type {
+  AdminMember,
+  AppBranding,
+  AssessmentResponse,
+  Assignment,
+  ComputedRaport,
+  DepartmentDriveLinks,
+  GradeThreshold,
+  LogoBg,
+  LogoDisplayConfig,
+  LogoFit,
+  LogoPdfAlign,
+  LogoShape,
+  ParsedAttendanceCsvRow,
+  ParsedKpiCsvRow,
+  PeerItemAverage,
+  Period,
+  PublishedRaport,
+  RaportAttachment,
+  RaportConfig,
+  RaportInput,
+  RaportWeights,
+} from './types';
+import {
+  getPeriodQuestionItems,
+  getResponseAnswer,
+  getResponseScaleMean,
+  normalizeCodeString,
+  parseCsvMatrix,
+  sha256Hex,
+} from './utils';
+
+export const DEFAULT_GRADE_THRESHOLDS: GradeThreshold[] = [
+  { label: 'Sangat Baik', min: 90 },
+  { label: 'Baik', min: 75 },
+  { label: 'Cukup', min: 65 },
+  { label: 'Kurang', min: 60 },
+];
+
+export const DEFAULT_BELOW_THRESHOLD_LABEL = 'Sangat Kurang';
+
+export const DEFAULT_RAPORT_CONFIG: RaportConfig = {
+  useEqualWeights: true,
+  weights: { kpi: 33.34, attendance: 33.33, peer: 33.33 },
+  gradeThresholds: DEFAULT_GRADE_THRESHOLDS,
+  belowThresholdLabel: DEFAULT_BELOW_THRESHOLD_LABEL,
+  kpiDriveUrl: '',
+  attendanceDriveUrl: '',
+  departmentLinks: {},
+  generalAttachments: [],
+  requireOtpForEmailMembers: false,
+};
+
+export const DEFAULT_LOGO_CONFIG: LogoDisplayConfig = {
+  shape: 'rounded',
+  fit: 'contain',
+  padding: 6,
+  bg: 'white',
+  pdfSize: 64,
+  pdfAlign: 'left',
+  showInPdfHeader: false,
+};
+
+export const DEFAULT_BRANDING: AppBranding = {
+  logoDataUrl: '',
+  organizationName: 'Indonesian Future Leaders',
+  logoShape: DEFAULT_LOGO_CONFIG.shape,
+  logoFit: DEFAULT_LOGO_CONFIG.fit,
+  logoPadding: DEFAULT_LOGO_CONFIG.padding,
+  logoBg: DEFAULT_LOGO_CONFIG.bg,
+  logoPdfSize: DEFAULT_LOGO_CONFIG.pdfSize,
+  logoPdfAlign: DEFAULT_LOGO_CONFIG.pdfAlign,
+  logoShowInPdfHeader: DEFAULT_LOGO_CONFIG.showInPdfHeader,
+};
+
+export function resolveLogoDisplayConfig(
+  branding?: Partial<AppBranding> | Partial<LogoDisplayConfig> | null
+): LogoDisplayConfig {
+  if (!branding) return { ...DEFAULT_LOGO_CONFIG };
+  const shapeVal =
+    ('logoShape' in branding ? branding.logoShape : undefined) ??
+    ('shape' in branding ? branding.shape : undefined);
+  const fitVal =
+    ('logoFit' in branding ? branding.logoFit : undefined) ??
+    ('fit' in branding ? branding.fit : undefined);
+  const paddingVal =
+    ('logoPadding' in branding ? branding.logoPadding : undefined) ??
+    ('padding' in branding ? branding.padding : undefined);
+  const bgVal =
+    ('logoBg' in branding ? branding.logoBg : undefined) ??
+    ('bg' in branding ? branding.bg : undefined);
+  const pdfSizeVal =
+    ('logoPdfSize' in branding ? branding.logoPdfSize : undefined) ??
+    ('pdfSize' in branding ? branding.pdfSize : undefined);
+  const pdfAlignVal =
+    ('logoPdfAlign' in branding ? branding.logoPdfAlign : undefined) ??
+    ('pdfAlign' in branding ? branding.pdfAlign : undefined);
+  const showHeaderVal =
+    ('logoShowInPdfHeader' in branding ? branding.logoShowInPdfHeader : undefined) ??
+    ('showInPdfHeader' in branding ? branding.showInPdfHeader : undefined);
+
+  const shape: LogoShape =
+    shapeVal === 'circle' || shapeVal === 'square' || shapeVal === 'rounded'
+      ? shapeVal
+      : DEFAULT_LOGO_CONFIG.shape;
+  const fit: LogoFit = fitVal === 'cover' || fitVal === 'contain' ? fitVal : DEFAULT_LOGO_CONFIG.fit;
+  const bg: LogoBg = bgVal === 'transparent' || bgVal === 'white' ? bgVal : DEFAULT_LOGO_CONFIG.bg;
+  const pdfAlign: LogoPdfAlign =
+    pdfAlignVal === 'center' || pdfAlignVal === 'left' ? pdfAlignVal : DEFAULT_LOGO_CONFIG.pdfAlign;
+  const padding =
+    typeof paddingVal === 'number' && Number.isFinite(paddingVal)
+      ? Math.max(0, Math.min(24, Math.round(paddingVal)))
+      : DEFAULT_LOGO_CONFIG.padding;
+  const pdfSize =
+    typeof pdfSizeVal === 'number' && Number.isFinite(pdfSizeVal)
+      ? Math.max(36, Math.min(140, Math.round(pdfSizeVal)))
+      : DEFAULT_LOGO_CONFIG.pdfSize;
+  const showInPdfHeader =
+    typeof showHeaderVal === 'boolean' ? showHeaderVal : DEFAULT_LOGO_CONFIG.showInPdfHeader;
+
+  return { shape, fit, padding, bg, pdfSize, pdfAlign, showInPdfHeader };
+}
+
+/** Truncate to 2 decimals WITHOUT rounding up (so 89.999 stays 89.99, never becomes 90.00 before grading). */
+export function truncate2(val: number): number {
+  const epsilon = 1e-9;
+  const shifted = val >= 0 ? Math.floor((val + epsilon) * 100) : Math.ceil((val - epsilon) * 100);
+  return shifted / 100;
+}
+
+export function formatRaportScore(val: number | null | undefined): string {
+  if (val === null || val === undefined || Number.isNaN(val)) return '—';
+  return truncate2(val).toFixed(2).replace('.', ',');
+}
+
+export function formatWeightPct(val: number, isEqualMode = false): string {
+  if (isEqualMode) return '33,33%';
+  return `${Number(val.toFixed(2)).toString().replace('.', ',')}%`;
+}
+
+export function determineGrade(
+  score: number | null,
+  thresholds: GradeThreshold[],
+  belowLabel = DEFAULT_BELOW_THRESHOLD_LABEL
+): string {
+  if (score === null || Number.isNaN(score)) return 'Belum Ada Nilai';
+  const safeScore = truncate2(score);
+  const sorted = [...thresholds].sort((a, b) => b.min - a.min);
+  for (const t of sorted) {
+    if (safeScore >= t.min) return t.label;
+  }
+  return belowLabel;
+}
+
+export function shuffleSecure<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    const j = buf[0] % (i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export async function hashRaportOtp(periodId: string, codeHash: string, otp: string): Promise<string> {
+  return sha256Hex(`IFL_OTP_V1:${periodId}:${codeHash}:${otp.trim()}`);
+}
+
+export function generate6DigitOtp(): string {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(buf[0] % 1000000).padStart(6, '0');
+}
+
+export function resolveDriveLinks(department: string, config: RaportConfig): DepartmentDriveLinks {
+  const deptKey = Object.keys(config.departmentLinks || {}).find(
+    (k) => k.trim().toLowerCase() === department.trim().toLowerCase()
+  );
+  const override = deptKey ? config.departmentLinks[deptKey] : undefined;
+  return {
+    kpiUrl: override?.kpiUrl?.trim() || config.kpiDriveUrl?.trim() || '',
+    attendanceUrl: override?.attendanceUrl?.trim() || config.attendanceDriveUrl?.trim() || '',
+  };
+}
+
+export function resolveRaportAttachments(
+  department: string,
+  config: RaportConfig,
+  input?: RaportInput
+): RaportAttachment[] {
+  const list: RaportAttachment[] = [];
+  const deptKey = Object.keys(config.departmentLinks || {}).find(
+    (k) => k.trim().toLowerCase() === department.trim().toLowerCase()
+  );
+  const override = deptKey ? config.departmentLinks[deptKey] : undefined;
+
+  const kpiUrl = override?.kpiUrl?.trim() || config.kpiDriveUrl?.trim() || '';
+  if (kpiUrl) {
+    list.push({
+      id: 'default-kpi',
+      title: 'Berkas Mentah KPI Individu',
+      url: kpiUrl,
+      description: override?.kpiUrl?.trim()
+        ? `Rekap KPI untuk departemen ${department}.`
+        : 'Rekap data dan indikator kinerja individu periode ini.',
+      scope: override?.kpiUrl?.trim() ? 'department' : 'general',
+    });
+  }
+
+  const attendanceUrl = override?.attendanceUrl?.trim() || config.attendanceDriveUrl?.trim() || '';
+  if (attendanceUrl) {
+    list.push({
+      id: 'default-attendance',
+      title: 'Berkas Mentah Kehadiran & Keaktifan',
+      url: attendanceUrl,
+      description: override?.attendanceUrl?.trim()
+        ? `Rekap absensi & keaktifan untuk departemen ${department}.`
+        : 'Rekap absensi kegiatan serta catatan keaktifan periode ini.',
+      scope: override?.attendanceUrl?.trim() ? 'department' : 'general',
+    });
+  }
+
+  for (const att of config.generalAttachments ?? []) {
+    if (att.url?.trim() && att.title?.trim()) {
+      list.push({
+        id: att.id,
+        title: att.title.trim(),
+        url: att.url.trim(),
+        description: att.description?.trim() || '',
+        scope: 'general',
+      });
+    }
+  }
+
+  for (const att of input?.individualAttachments ?? []) {
+    if (att.url?.trim() && att.title?.trim()) {
+      list.push({
+        id: att.id,
+        title: att.title.trim(),
+        url: att.url.trim(),
+        description: att.description?.trim() || '',
+        scope: 'individual',
+      });
+    }
+  }
+
+  return list;
+}
+
+/** Resolve attachments from a published snapshot, falling back gracefully to legacy driveLinks. */
+export function getSnapshotAttachments(snapshot: PublishedRaport): RaportAttachment[] {
+  if (Array.isArray(snapshot.attachments)) {
+    return snapshot.attachments.filter((a) => a.url?.trim() && a.title?.trim());
+  }
+  const fallback: RaportAttachment[] = [];
+  if (snapshot.driveLinks?.kpiUrl?.trim()) {
+    fallback.push({
+      id: 'legacy-kpi',
+      title: 'Berkas Mentah KPI Individu',
+      url: snapshot.driveLinks.kpiUrl.trim(),
+      description: `Rekap data KPI untuk ${snapshot.department || 'periode ini'}.`,
+      scope: 'general',
+    });
+  }
+  if (snapshot.driveLinks?.attendanceUrl?.trim()) {
+    fallback.push({
+      id: 'legacy-attendance',
+      title: 'Berkas Mentah Kehadiran & Keaktifan',
+      url: snapshot.driveLinks.attendanceUrl.trim(),
+      description: `Rekap absensi & keaktifan untuk ${snapshot.department || 'periode ini'}.`,
+      scope: 'general',
+    });
+  }
+  return fallback;
+}
+
+export function hasUnpublishedRaportChanges(
+  computed: ComputedRaport,
+  published?: PublishedRaport
+): boolean {
+  if (!published) return false;
+  const sameScore = (a: number | null | undefined, b: number | null | undefined) => {
+    const na = a === null || a === undefined ? null : truncate2(a);
+    const nb = b === null || b === undefined ? null : truncate2(b);
+    return na === nb;
+  };
+  if (!sameScore(computed.kpiScore, published.kpiScore)) return true;
+  if ((computed.kpiNote ?? '') !== (published.superiorNote ?? '')) return true;
+  if (!sameScore(computed.attendanceRaw, published.attendanceRaw)) return true;
+  if (!sameScore(computed.activenessRaw, published.activenessRaw)) return true;
+  if (!sameScore(computed.peerOverrideScore, published.peerOverrideScore)) return true;
+  if (!sameScore(computed.finalScore, published.finalScore)) return true;
+  if (computed.grade !== published.grade) return true;
+  const pubAtts = getSnapshotAttachments(published);
+  if (computed.resolvedAttachments.length !== pubAtts.length) return true;
+  for (let i = 0; i < computed.resolvedAttachments.length; i++) {
+    const a = computed.resolvedAttachments[i];
+    const b = pubAtts[i];
+    if (a.title !== b.title || a.url !== b.url || (a.description ?? '') !== (b.description ?? '')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function sanitizePdfFilename(periodName: string, memberName: string): string {
+  const clean = (s: string) =>
+    s
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48);
+  const p = clean(periodName) || 'Periode';
+  const m = clean(memberName) || 'Anggota';
+  return `Raport_IFL_${p}_${m}.pdf`;
+}
+
+export function isValidHttpUrl(raw: string): boolean {
+  const clean = raw.trim();
+  if (!clean) return true;
+  try {
+    const u = new URL(clean);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function computeRaportForMember(params: {
+  member: AdminMember;
+  period: Period;
+  input?: RaportInput;
+  assignments: Assignment[];
+  responses: AssessmentResponse[];
+  config: RaportConfig;
+}): ComputedRaport {
+  const { member, period, input, assignments, responses, config } = params;
+  const questionItems = getPeriodQuestionItems(period);
+  const scaleItems = questionItems.filter((q) => q.type === 'scale');
+  const textItems = questionItems.filter((q) => q.type === 'text');
+
+  // 1. KPI Individu
+  const kpiScore =
+    input?.kpiScore !== null && input?.kpiScore !== undefined && !Number.isNaN(input.kpiScore)
+      ? truncate2(input.kpiScore)
+      : null;
+  const kpiNote = input?.kpiNote ?? '';
+
+  // 2. Kehadiran & Keaktifan
+  const attendanceRaw =
+    input?.attendanceScore !== null &&
+    input?.attendanceScore !== undefined &&
+    !Number.isNaN(input.attendanceScore)
+      ? truncate2(input.attendanceScore)
+      : null;
+  const activenessRaw =
+    input?.activenessScore !== null &&
+    input?.activenessScore !== undefined &&
+    !Number.isNaN(input.activenessScore)
+      ? truncate2(input.activenessScore)
+      : null;
+
+  let attendanceComponent: number | null = null;
+  if (attendanceRaw !== null && activenessRaw !== null) {
+    attendanceComponent = truncate2((attendanceRaw + activenessRaw) / 2);
+  } else if (attendanceRaw !== null) {
+    attendanceComponent = attendanceRaw;
+  } else if (activenessRaw !== null) {
+    attendanceComponent = activenessRaw;
+  }
+
+  // 3. Peer Assessment (automatic from existing responses)
+  const expectedCount = assignments.filter((a) => a.evaluateeId === member.id).length;
+  const memberResponses = responses.filter((r) => r.evaluateeId === member.id);
+  const raterCount = memberResponses.length;
+
+  const submissionMeans = memberResponses
+    .map((r) => getResponseScaleMean(r, questionItems))
+    .filter((v): v is number => v !== null && !Number.isNaN(v));
+
+  const peerRawMean =
+    submissionMeans.length > 0
+      ? submissionMeans.reduce((sum, v) => sum + v, 0) / submissionMeans.length
+      : null;
+
+  const peerAutoScore = peerRawMean !== null ? truncate2(peerRawMean * 20) : null;
+  const peerOverrideScore =
+    input?.peerOverrideScore !== null &&
+    input?.peerOverrideScore !== undefined &&
+    !Number.isNaN(input.peerOverrideScore)
+      ? truncate2(input.peerOverrideScore)
+      : null;
+  const peerOverridden = peerOverrideScore !== null;
+  const peerScore = peerOverridden ? peerOverrideScore : peerAutoScore;
+
+  const peerItemAverages: PeerItemAverage[] = scaleItems.map((item) => {
+    const vals = memberResponses
+      .map((r) => getResponseAnswer(r, item))
+      .filter((v): v is number => typeof v === 'number' && !Number.isNaN(v));
+    const avg = vals.length > 0 ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
+    return {
+      id: item.id,
+      label: item.text,
+      average: avg !== null ? truncate2(avg) : null,
+      count: vals.length,
+    };
+  });
+
+  // Verbatim peer open messages (NO filtering, NO summarizing, NO editing!)
+  const peerMessagesVerbatim: string[] = [];
+  for (const resp of memberResponses) {
+    const parts: string[] = [];
+    for (const ti of textItems) {
+      const val = getResponseAnswer(resp, ti);
+      if (typeof val === 'string' && val.length > 0) {
+        parts.push(val);
+      }
+    }
+    if (parts.length > 0) {
+      peerMessagesVerbatim.push(parts.join('\n\n'));
+    } else if (typeof resp.comment === 'string' && resp.comment.length > 0) {
+      peerMessagesVerbatim.push(resp.comment);
+    }
+  }
+
+  // Availability & weights (missing components are NEVER counted as 0!)
+  const available: Array<'kpi' | 'attendance' | 'peer'> = [];
+  const missing: string[] = [];
+  if (kpiScore !== null) available.push('kpi');
+  else missing.push('KPI Individu');
+  if (attendanceComponent !== null) available.push('attendance');
+  else missing.push('Kehadiran & Keaktifan');
+  if (peerScore !== null) available.push('peer');
+  else missing.push('Peer Assessment');
+
+  const rawWeight: RaportWeights = config.useEqualWeights
+    ? { kpi: 1 / 3, attendance: 1 / 3, peer: 1 / 3 }
+    : {
+        kpi: Math.max(0, config.weights.kpi),
+        attendance: Math.max(0, config.weights.attendance),
+        peer: Math.max(0, config.weights.peer),
+      };
+
+  const availableWeightSum = available.reduce((s, key) => s + rawWeight[key], 0);
+  const normalizedWeights: RaportWeights = { kpi: 0, attendance: 0, peer: 0 };
+  if (availableWeightSum > 0) {
+    for (const key of available) {
+      normalizedWeights[key] = (rawWeight[key] / availableWeightSum) * 100;
+    }
+  }
+
+  let finalScore: number | null = null;
+  let formulaParts: string[] = [];
+
+  if (available.length > 0 && availableWeightSum > 0) {
+    let weightedSum = 0;
+    if (kpiScore !== null && rawWeight.kpi > 0) {
+      const w = rawWeight.kpi / availableWeightSum;
+      weightedSum += kpiScore * w;
+      formulaParts.push(`(${formatRaportScore(kpiScore)} × ${formatWeightPct(w * 100, false)})`);
+    }
+    if (attendanceComponent !== null && rawWeight.attendance > 0) {
+      const w = rawWeight.attendance / availableWeightSum;
+      weightedSum += attendanceComponent * w;
+      formulaParts.push(`(${formatRaportScore(attendanceComponent)} × ${formatWeightPct(w * 100, false)})`);
+    }
+    if (peerScore !== null && rawWeight.peer > 0) {
+      const w = rawWeight.peer / availableWeightSum;
+      weightedSum += peerScore * w;
+      formulaParts.push(`(${formatRaportScore(peerScore)} × ${formatWeightPct(w * 100, false)})`);
+    }
+    finalScore = truncate2(weightedSum);
+  }
+
+  const grade = determineGrade(finalScore, config.gradeThresholds, config.belowThresholdLabel);
+  const formulaText =
+    formulaParts.length > 0
+      ? `${formulaParts.join(' + ')} = ${formatRaportScore(finalScore)}`
+      : 'Belum ada komponen nilai yang tersedia.';
+
+  return {
+    member,
+    kpiScore,
+    kpiNote,
+    attendanceRaw,
+    activenessRaw,
+    attendanceComponent,
+    peerRawMean: peerRawMean !== null ? truncate2(peerRawMean) : null,
+    peerAutoScore,
+    peerOverrideScore,
+    peerOverridden,
+    peerScore,
+    peerRaterCount: raterCount,
+    peerExpectedCount: expectedCount,
+    peerItemAverages,
+    peerMessagesVerbatim,
+    availableComponents: available,
+    missingComponents: missing,
+    incompleteData: missing.length > 0,
+    configuredWeights: config.useEqualWeights
+      ? { kpi: 33.34, attendance: 33.33, peer: 33.33 }
+      : { ...config.weights },
+    normalizedWeights,
+    useEqualWeights: config.useEqualWeights,
+    formulaText,
+    finalScore,
+    grade,
+    resolvedDriveLinks: resolveDriveLinks(member.department, config),
+    resolvedAttachments: resolveRaportAttachments(member.department, config, input),
+  };
+}
+
+export function buildPublishedSnapshot(params: {
+  computed: ComputedRaport;
+  period: Period;
+  config: RaportConfig;
+  branding: AppBranding;
+  existing?: PublishedRaport;
+  publishedBy: string;
+  manualUnlocked: boolean;
+}): Omit<PublishedRaport, 'publishedAt'> {
+  const { computed, period, config, branding, existing, publishedBy, manualUnlocked } = params;
+  const hasEmail = Boolean(
+    computed.member.email?.trim() &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(computed.member.email.trim())
+  );
+  // Randomize anonymous peer message order at publish time so timing/index cannot reveal author
+  const shuffledMessages = shuffleSecure(computed.peerMessagesVerbatim);
+
+  return {
+    memberId: computed.member.id,
+    codeHash: computed.member.codeHash,
+    periodId: period.id,
+    periodName: period.name,
+    name: computed.member.name,
+    role: computed.member.role,
+    department: computed.member.department,
+    division: computed.member.division,
+    hasEmail,
+    status: 'published',
+    version: (existing?.version ?? 0) + 1,
+    otpRequired: config.requireOtpForEmailMembers && hasEmail,
+    manualUnlocked: Boolean(manualUnlocked),
+    otpHash: existing?.otpHash ?? '',
+    otpExpiresAt: existing?.otpExpiresAt ?? 0,
+    kpiScore: computed.kpiScore,
+    attendanceRaw: computed.attendanceRaw,
+    activenessRaw: computed.activenessRaw,
+    attendanceComponent: computed.attendanceComponent,
+    peerRawMean: computed.peerRawMean,
+    peerOverrideScore: computed.peerOverrideScore,
+    peerOverridden: computed.peerOverridden,
+    peerScore: computed.peerScore,
+    peerRaterCount: computed.peerRaterCount,
+    peerExpectedCount: computed.peerExpectedCount,
+    peerItemAverages: computed.peerItemAverages,
+    configuredWeights: computed.configuredWeights,
+    normalizedWeights: computed.normalizedWeights,
+    useEqualWeights: computed.useEqualWeights,
+    incompleteData: computed.incompleteData,
+    missingComponents: computed.missingComponents,
+    formulaText: computed.formulaText,
+    finalScore: computed.finalScore,
+    grade: computed.grade,
+    gradeThresholds: config.gradeThresholds.map((t) => ({ ...t })),
+    belowThresholdLabel: config.belowThresholdLabel,
+    superiorNote: computed.kpiNote,
+    peerMessages: shuffledMessages,
+    driveLinks: {
+      kpiUrl: computed.resolvedDriveLinks.kpiUrl ?? '',
+      attendanceUrl: computed.resolvedDriveLinks.attendanceUrl ?? '',
+    },
+    attachments: computed.resolvedAttachments.map((a) => ({
+      id: a.id,
+      title: a.title ?? '',
+      url: a.url ?? '',
+      description: a.description ?? '',
+      scope: a.scope ?? 'general',
+    })),
+    logoDataUrl: branding.logoDataUrl || '',
+    logoConfig: resolveLogoDisplayConfig(branding),
+    organizationName: branding.organizationName || 'Indonesian Future Leaders',
+    publishedBy: publishedBy || '',
+  };
+}
+
+// ============================================================
+// CSV PARSING & VALIDATION (KPI & KEHADIRAN/KEAKTIFAN)
+// ============================================================
+
+function parseNumericScore(raw: string): { value: number | null; error?: string } {
+  const clean = raw.trim().replace(',', '.');
+  if (!clean) return { value: null };
+  const num = Number(clean);
+  if (Number.isNaN(num)) {
+    return { value: null, error: `"${raw}" bukan angka valid.` };
+  }
+  if (num < 0 || num > 100) {
+    return { value: null, error: `Nilai ${num} di luar rentang 0–100.` };
+  }
+  return { value: truncate2(num) };
+}
+
+export function parseAndValidateKpiCsv(
+  rawText: string,
+  members: AdminMember[]
+): { headerError?: string; rows: ParsedKpiCsvRow[]; errorCount: number; warningCount: number } {
+  const { headers, rows } = parseCsvMatrix(rawText);
+  const idxKode = headers.indexOf('kode');
+  const idxNama = headers.indexOf('nama');
+  const idxNilai = headers.indexOf('nilai_kpi');
+  const idxCatatan = headers.indexOf('catatan_atasan');
+
+  if (idxKode === -1 || idxNama === -1 || idxNilai === -1) {
+    return {
+      headerError:
+        'Header CSV tidak sesuai. Pastikan memuat kolom: kode, nama, nilai_kpi, catatan_atasan.',
+      rows: [],
+      errorCount: 1,
+      warningCount: 0,
+    };
+  }
+
+  const byCode = new Map(members.map((m) => [m.code.trim(), m]));
+  const seenCodes = new Set<string>();
+  const parsed: ParsedKpiCsvRow[] = [];
+  let errorCount = 0;
+  let warningCount = 0;
+
+  rows.forEach((cols, i) => {
+    const kode = normalizeCodeString(cols[idxKode] ?? '');
+    const nama = (cols[idxNama] ?? '').trim();
+    const nilaiRaw = (cols[idxNilai] ?? '').trim();
+    const catatan = idxCatatan !== -1 ? (cols[idxCatatan] ?? '') : '';
+
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    if (!kode) {
+      errors.push('Kode kosong.');
+    } else if (seenCodes.has(kode)) {
+      errors.push(`Baris ganda untuk kode "${kode}".`);
+    } else {
+      seenCodes.add(kode);
+    }
+
+    const matched = byCode.get(kode);
+    if (kode && !matched) {
+      errors.push(`Kode "${kode}" tidak dikenal di daftar anggota.`);
+    } else if (matched && nama && matched.name.trim().toLowerCase() !== nama.toLowerCase()) {
+      errors.push(`Nama tidak cocok (di sistem: "${matched.name}").`);
+    }
+
+    const scoreRes = parseNumericScore(nilaiRaw);
+    if (scoreRes.error) {
+      errors.push(`KPI: ${scoreRes.error}`);
+    } else if (scoreRes.value === null) {
+      warnings.push('Nilai KPI kosong (akan ditandai belum lengkap).');
+    }
+
+    if (errors.length > 0) errorCount++;
+    if (warnings.length > 0) warningCount++;
+
+    parsed.push({
+      rowIndex: i + 2,
+      kode,
+      nama,
+      nilai_kpi: nilaiRaw,
+      catatan_atasan: catatan,
+      parsedScore: scoreRes.value,
+      matchedMemberId: matched?.id,
+      errors,
+      warnings,
+    });
+  });
+
+  return { rows: parsed, errorCount, warningCount };
+}
+
+export function parseAndValidateAttendanceCsv(
+  rawText: string,
+  members: AdminMember[]
+): { headerError?: string; rows: ParsedAttendanceCsvRow[]; errorCount: number; warningCount: number } {
+  const { headers, rows } = parseCsvMatrix(rawText);
+  const idxKode = headers.indexOf('kode');
+  const idxNama = headers.indexOf('nama');
+  const idxKehadiran = headers.indexOf('nilai_kehadiran');
+  const idxKeaktifan = headers.indexOf('nilai_keaktifan');
+
+  if (idxKode === -1 || idxNama === -1 || idxKehadiran === -1 || idxKeaktifan === -1) {
+    return {
+      headerError:
+        'Header CSV tidak sesuai. Pastikan memuat kolom: kode, nama, nilai_kehadiran, nilai_keaktifan.',
+      rows: [],
+      errorCount: 1,
+      warningCount: 0,
+    };
+  }
+
+  const byCode = new Map(members.map((m) => [m.code.trim(), m]));
+  const seenCodes = new Set<string>();
+  const parsed: ParsedAttendanceCsvRow[] = [];
+  let errorCount = 0;
+  let warningCount = 0;
+
+  rows.forEach((cols, i) => {
+    const kode = normalizeCodeString(cols[idxKode] ?? '');
+    const nama = (cols[idxNama] ?? '').trim();
+    const kehadiranRaw = (cols[idxKehadiran] ?? '').trim();
+    const keaktifanRaw = (cols[idxKeaktifan] ?? '').trim();
+
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    if (!kode) {
+      errors.push('Kode kosong.');
+    } else if (seenCodes.has(kode)) {
+      errors.push(`Baris ganda untuk kode "${kode}".`);
+    } else {
+      seenCodes.add(kode);
+    }
+
+    const matched = byCode.get(kode);
+    if (kode && !matched) {
+      errors.push(`Kode "${kode}" tidak dikenal di daftar anggota.`);
+    } else if (matched && nama && matched.name.trim().toLowerCase() !== nama.toLowerCase()) {
+      errors.push(`Nama tidak cocok (di sistem: "${matched.name}").`);
+    }
+
+    const attRes = parseNumericScore(kehadiranRaw);
+    if (attRes.error) errors.push(`Kehadiran: ${attRes.error}`);
+    const actRes = parseNumericScore(keaktifanRaw);
+    if (actRes.error) errors.push(`Keaktifan: ${actRes.error}`);
+
+    if (!attRes.error && !actRes.error && attRes.value === null && actRes.value === null) {
+      warnings.push('Kedua nilai kosong (akan ditandai belum lengkap).');
+    } else if (attRes.value === null || actRes.value === null) {
+      warnings.push('Salah satu nilai kosong; komponen dihitung dari nilai yang tersedia.');
+    }
+
+    if (errors.length > 0) errorCount++;
+    if (warnings.length > 0) warningCount++;
+
+    parsed.push({
+      rowIndex: i + 2,
+      kode,
+      nama,
+      nilai_kehadiran: kehadiranRaw,
+      nilai_keaktifan: keaktifanRaw,
+      parsedAttendance: attRes.value,
+      parsedActiveness: actRes.value,
+      matchedMemberId: matched?.id,
+      errors,
+      warnings,
+    });
+  });
+
+  return { rows: parsed, errorCount, warningCount };
+}
+
+/** Compress uploaded image file to small PNG/WebP data URL suitable for Firestore (< 220KB) and PDF rendering. */
+export async function compressLogoFileToDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Pilih file gambar (PNG, JPG, atau WebP).');
+  }
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Format gambar tidak didukung.'));
+    el.src = dataUrl;
+  });
+
+  const maxDim = 320;
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Browser tidak mendukung pemrosesan gambar.');
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  const compressed = canvas.toDataURL('image/png');
+  if (compressed.length > 260000) {
+    throw new Error('Ukuran logo setelah dikompresi terlalu besar. Gunakan gambar logo yang lebih sederhana.');
+  }
+  return compressed;
+}
