@@ -45,7 +45,7 @@ export function MemberDashboardView({
   const { t } = useCopy();
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [instrumentOpen, setInstrumentOpen] = useState(false);
+  const [instrumentOpen, setInstrumentOpen] = useState(true);
 
   const submittedSet = useMemo(() => new Set(submittedIds), [submittedIds]);
   const totalCount = portal.assignments.length;
@@ -159,7 +159,7 @@ export function MemberDashboardView({
           <div className="rounded-[20px] bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] p-4 text-[15px] flex items-start gap-3">
             <Clock className="w-5 h-5 shrink-0 mt-0.5" />
             <p>
-              Periode penilaian sedang ditutup panitia. Kamu tetap bisa melihat daftar teman, tapi
+              Periode penilaian sedang ditutup oleh Supervision &amp; Recruitment (HRD). Kamu tetap bisa melihat daftar teman, tapi
               pengiriman nilai baru sedang nonaktif.
             </p>
           </div>
@@ -185,7 +185,7 @@ export function MemberDashboardView({
                   Tentang Instrumen Penilaian
                 </h2>
                 <p className="text-[13px] text-[#52637A]">
-                  {instrumentOpen ? 'Ketuk untuk menutup' : 'Lihat sumber indikator & referensi CATME-B'}
+                  {instrumentOpen ? 'Ketuk untuk meringkas' : 'Ketuk untuk membuka sumber indikator & referensi CATME-B'}
                 </p>
               </div>
             </div>

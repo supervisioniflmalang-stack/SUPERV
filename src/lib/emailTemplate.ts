@@ -254,8 +254,8 @@ export function renderEmail(p: {
         <!-- Quiet Footer -->
         <tr>
           <td class="email-footer" style="padding:20px 10px 0; font-size:13px; line-height:1.6; color:#1E3454; text-align:center;">
-            <strong>Salam, Supervision &amp; Recruitment</strong> (Human Resources Development)<br>
-            <span class="email-footer-sub" style="font-size:12px; color:#334E68;">Email otomatis. Jaga kerahasiaan kodemu dan jangan membalas pesan ini.</span>
+            <strong>Salam, Supervision &amp; Recruitment (HRD)</strong><br>
+            <span class="email-footer-sub" style="font-size:12px; color:#334E68;">Bantuan: Manajer Supervision &amp; Recruitment, Andika Dwi (supervisioniflmalang@gmail.com).<br>Email otomatis. Jaga kerahasiaan kodemu dan jangan membalas pesan ini.</span>
           </td>
         </tr>
       </table>

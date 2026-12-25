@@ -48,7 +48,7 @@ const OTP_UNLOCK_SESSION_PREFIX = 'ifl_raport_otp_ok_';
 
 function formatWaDisplay(raw?: string): string {
   const digits = String(raw ?? '').trim();
-  if (!digits) return 'Belum diisi panitia';
+  if (!digits) return 'Belum diisi Supervision & Recruitment (HRD)';
   return `+${digits}`;
 }
 
@@ -117,7 +117,7 @@ export function MemberRaportView({
     try {
       const ok = await verifyMemberRaportOtp(period.id, codeHash, otpInput.trim(), snapshot);
       if (!ok) {
-        setOtpError('Kode OTP belum cocok. Cek lagi email terbaru dari panitia ya.');
+        setOtpError('Kode OTP belum cocok. Cek lagi email terbaru dari Supervision & Recruitment (HRD) ya.');
         return;
       }
       const key = `${OTP_UNLOCK_SESSION_PREFIX}${period.id}_${codeHash.slice(0, 16)}_v${snapshot.version}`;
@@ -273,7 +273,7 @@ export function MemberRaportView({
               <div>
                 <p className="text-[16px] font-bold text-[#0F2544]">Raport belum terbit</p>
                 <p className="mt-1 text-[16px] text-[#334E68] leading-relaxed">
-                  Raport periode <strong>{period.name}</strong> masih disiapkan panitia HRD. Cek lagi setelah ada pemberitahuan terbit.
+                  Raport periode <strong>{period.name}</strong> masih disiapkan Supervision &amp; Recruitment (HRD). Cek lagi setelah ada pemberitahuan terbit.
                 </p>
               </div>
             </div>
@@ -284,7 +284,7 @@ export function MemberRaportView({
                 <p className="text-[16px] font-bold text-[#0F2544]">Masukkan 6 digit kode OTP</p>
               </div>
               <p className="text-[16px] text-[#334E68] leading-relaxed">
-                Raportmu sudah terbit. Tulis kode OTP yang panitia kirim ke emailmu untuk membuka ringkasan nilai dan mengunduh PDF.
+                Raportmu sudah terbit. Tulis kode OTP yang dikirim Supervision &amp; Recruitment (HRD) ke emailmu untuk membuka ringkasan nilai dan mengunduh PDF.
               </p>
               <form onSubmit={handleVerifyOtp} className="space-y-3" noValidate>
                 <input

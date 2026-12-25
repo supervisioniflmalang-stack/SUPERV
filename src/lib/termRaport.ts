@@ -1,7 +1,7 @@
-/** Satu term kepengurusan = 2 raport. Satu "periode" di aplikasi = satu raport. */
+/** Satu masa jabatan kepengurusan = 2 raport. Satu "periode" di aplikasi = satu raport. */
 export type RaportNo = 1 | 2;
 
-/** Term dimulai Oktober. Agu–Sep (jeda) sudah diarahkan ke term berikutnya. */
+/** Masa jabatan dimulai Oktober. Agu–Sep (jeda) sudah diarahkan ke masa jabatan berikutnya. */
 export function currentTermRaport(now = new Date()): { startYear: number; no: RaportNo } {
   const y = now.getFullYear();
   const m = now.getMonth() + 1;
@@ -15,11 +15,11 @@ export function coverageLabel(startYear: number, no: RaportNo): string {
 }
 
 export function periodNameFor(startYear: number, no: RaportNo): string {
-  return `Term ${startYear}/${startYear + 1} · Raport ${no} (${coverageLabel(startYear, no)})`;
+  return `Masa Jabatan ${startYear}/${startYear + 1} · Raport ${no} (${coverageLabel(startYear, no)})`;
 }
 
 export function parsePeriodName(name: string): { startYear: number; no: RaportNo } | null {
-  const m = /Term (20\d{2})\/20\d{2}\s*·\s*Raport ([12])/i.exec(name ?? '');
+  const m = /(?:Masa\s+Jabatan|Term)\s+(\d{4})\/\d{4}\s*·\s*Raport\s+([12])/i.exec(name ?? '');
   return m ? { startYear: Number(m[1]), no: Number(m[2]) as RaportNo } : null;
 }
 
@@ -55,7 +55,7 @@ export interface KpiPeriodMonth {
   monthNum: number;
 }
 
-const YM_REGEX = /^(20\d{2})-(0[1-9]|1[0-2])$/;
+const YM_REGEX = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 export function isValidKpiMonthKey(key: string): boolean {
   if (YM_REGEX.test(key)) return true;
@@ -78,8 +78,8 @@ function buildPeriodMonth(year: number, monthNum: number): KpiPeriodMonth {
 
 /**
  * Returns the exact month-year slots for a period.
- * - Term YYYY/YYYY+1 · Raport 1 -> Okt YYYY – Feb YYYY+1 (cross-year!)
- * - Term YYYY/YYYY+1 · Raport 2 -> Mar YYYY+1 – Jul YYYY+1
+ * - Masa Jabatan YYYY/YYYY+1 · Raport 1 -> Okt YYYY – Feb YYYY+1 (lintas tahun!)
+ * - Masa Jabatan YYYY/YYYY+1 · Raport 2 -> Mar YYYY+1 – Jul YYYY+1
  * - Any other period name -> 12 months of the detected year (fallback: current year).
  */
 export function getKpiMonthsForPeriod(periodName: string): KpiPeriodMonth[] {
@@ -103,7 +103,7 @@ export function getKpiMonthsForPeriod(periodName: string): KpiPeriodMonth[] {
       buildPeriodMonth(y2, 7),
     ];
   }
-  const yearMatch = /\b(20\d{2})\b/.exec(periodName ?? '');
+  const yearMatch = /\b(\d{4})\b/.exec(periodName ?? '');
   const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
   return MONTH_META.map((m) => buildPeriodMonth(year, m.num));
 }
@@ -168,7 +168,7 @@ export function parseKpiMonthHeader(
   if (/rata|avg|average|final|total|catatan|note|kode|nama/.test(h)) return null;
 
   // 1. Numeric YYYY_MM (with optional kpi_ / nilai_kpi_ prefix)
-  const ymNumeric = /^(?:nilai_)?(?:kpi_)?(20\d{2})_(0?[1-9]|1[0-2])$/.exec(h);
+  const ymNumeric = /^(?:nilai_)?(?:kpi_)?(\d{4})_(0?[1-9]|1[0-2])$/.exec(h);
   if (ymNumeric) {
     const year = Number(ymNumeric[1]);
     const monthNum = Number(ymNumeric[2]);
@@ -177,7 +177,7 @@ export function parseKpiMonthHeader(
   }
 
   // 2. Numeric MM_YYYY (with optional kpi_ / nilai_kpi_ prefix)
-  const myNumeric = /^(?:nilai_)?(?:kpi_)?(0?[1-9]|1[0-2])_(20\d{2})$/.exec(h);
+  const myNumeric = /^(?:nilai_)?(?:kpi_)?(0?[1-9]|1[0-2])_(\d{4})$/.exec(h);
   if (myNumeric) {
     const monthNum = Number(myNumeric[1]);
     const year = Number(myNumeric[2]);
@@ -186,7 +186,7 @@ export function parseKpiMonthHeader(
   }
 
   // 3. Named month + explicit year (e.g. kpi_okt_2026, oktober_2026, kpi_feb_2027)
-  const namedYear = /^(?:nilai_)?(?:kpi_)?([a-z]+)_(20\d{2})$/.exec(h);
+  const namedYear = /^(?:nilai_)?(?:kpi_)?([a-z]+)_(\d{4})$/.exec(h);
   if (namedYear) {
     const token = namedYear[1];
     const year = Number(namedYear[2]);
@@ -198,7 +198,7 @@ export function parseKpiMonthHeader(
   }
 
   // 4. Year + named month (e.g. kpi_2026_okt, 2026_oktober)
-  const yearNamed = /^(?:nilai_)?(?:kpi_)?(20\d{2})_([a-z]+)$/.exec(h);
+  const yearNamed = /^(?:nilai_)?(?:kpi_)?(\d{4})_([a-z]+)$/.exec(h);
   if (yearNamed) {
     const year = Number(yearNamed[1]);
     const token = yearNamed[2];

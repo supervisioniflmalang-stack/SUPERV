@@ -120,6 +120,8 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
   const [editMemberId, setEditMemberId] = useState<string | null>(null);
   const [editKpi, setEditKpi] = useState('');
   const [editKpiMonthly, setEditKpiMonthly] = useState<Record<string, string>>({});
+  const [newKpiMonth, setNewKpiMonth] = useState<number>(() => new Date().getMonth() + 1);
+  const [newKpiYear, setNewKpiYear] = useState<string>(() => String(new Date().getFullYear()));
   const [editKpiNote, setEditKpiNote] = useState('');
   const [editAttendance, setEditAttendance] = useState('');
   const [editActiveness, setEditActiveness] = useState('');
@@ -744,7 +746,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
       'Jabatan',
       'Departemen',
       'Divisi',
-      'KPI Individu',
+      'Key Performance Indicator (KPI)',
       'Rincian KPI Bulanan',
       'Kehadiran',
       'Keaktifan',
@@ -1385,7 +1387,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
           <section className="bg-white border border-[#DCE3EC] rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-bold text-[#0F2544]">1. Impor KPI Individu (CSV)</h3>
+                <h3 className="text-base font-bold text-[#0F2544]">1. Impor Key Performance Indicator / KPI (CSV)</h3>
                 <p className="mt-1 text-xs sm:text-sm text-[#4A607A] leading-relaxed">
                   Kolom:{' '}
                   <span className="font-mono text-xs">
@@ -1419,7 +1421,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
             <Modal
               open={Boolean(kpiPreview)}
               onClose={() => setKpiPreview(null)}
-              title="Pratinjau Impor KPI Individu (CSV)"
+              title="Pratinjau Impor Key Performance Indicator (KPI) (CSV)"
               subtitle={
                 kpiPreview && !kpiPreview.headerError
                   ? `${kpiPreview.rows.filter((r) => r.errors.length === 0).length} valid · ${kpiPreview.errorCount} error · ${kpiPreview.warningCount} peringatan`
@@ -1715,7 +1717,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {(
                     [
-                      { key: 'kpi', label: 'KPI Individu (%)' },
+                      { key: 'kpi', label: 'Key Performance Indicator / KPI (%)' },
                       { key: 'attendance', label: 'Kehadiran & Keaktifan (%)' },
                       { key: 'peer', label: 'Peer Assessment (%)' },
                     ] as const
@@ -2158,7 +2160,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">
-                  Rata-rata KPI (0–100)
+                  Rata-rata Key Performance Indicator (KPI) (0–100)
                 </label>
                 <input
                   type="text"
@@ -2229,17 +2231,17 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
               </div>
             </div>
 
-            {/* Rincian KPI per Bulan (sesuai tahun-bulan periode) */}
-            <div className="p-3.5 rounded-2xl bg-[#F4F7FA]/85 border border-[#DCE3EC] space-y-2.5">
+            {/* Rincian Key Performance Indicator (KPI) per Bulan (fleksibel bulan & tahun) */}
+            <div className="p-3.5 rounded-2xl bg-[#F4F7FA]/85 border border-[#DCE3EC] space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-[13px] font-bold text-[#0F2544]">
-                    Rincian KPI per Bulan (Opsional, 2 desimal)
+                    Rincian Key Performance Indicator (KPI) per Bulan (Opsional, 2 desimal)
                   </p>
                   <p className="text-[12px] text-[#334E68]">
                     {periodMonths.length > 0
-                      ? `Periode: ${periodMonths[0].short} – ${periodMonths[periodMonths.length - 1].short}. Kosongkan semua bulan jika ingin mengisi Rata-rata KPI langsung.`
-                      : 'Isi bulan yang dinilai saja. Rata-rata dihitung otomatis.'}
+                      ? `Bawaan: ${periodMonths[0].short} – ${periodMonths[periodMonths.length - 1].short}. Tambahkan bulan & tahun mana pun di bawah jika diperlukan, atau kosongkan semua bulan untuk mengisi rata-rata langsung.`
+                      : 'Tambahkan bulan & tahun yang dinilai. Rata-rata dihitung otomatis.'}
                   </p>
                 </div>
                 {Object.values(editKpiMonthly).some((v) => (v ?? '').trim() !== '') && (
@@ -2256,6 +2258,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                   </button>
                 )}
               </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
                 {periodMonths.map((m) => (
                   <div key={m.key}>
@@ -2278,16 +2281,30 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                   </div>
                 ))}
                 {Object.keys(editKpiMonthly)
-                  .filter(
-                    (k) =>
-                      !periodMonths.some((pm) => pm.key === k || pm.legacyKey === k) &&
-                      (editKpiMonthly[k] ?? '').trim() !== ''
-                  )
+                  .filter((k) => !periodMonths.some((pm) => pm.key === k || pm.legacyKey === k))
+                  .sort()
                   .map((extraKey) => (
                     <div key={extraKey}>
-                      <label className="block text-[11px] font-semibold text-[#334E68] mb-0.5">
-                        {formatKpiMonthKey(extraKey).short}
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-0.5">
+                        <label className="block text-[11px] font-semibold text-[#0B6B63] truncate">
+                          {formatKpiMonthKey(extraKey).short}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditKpiMonthly((prev) => {
+                              const next = { ...prev };
+                              delete next[extraKey];
+                              return next;
+                            })
+                          }
+                          aria-label={`Hapus ${formatKpiMonthKey(extraKey).label}`}
+                          title="Hapus bulan ini"
+                          className="text-[#991B1B] hover:opacity-75 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                       <input
                         type="text"
                         inputMode="decimal"
@@ -2299,10 +2316,72 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                             [extraKey]: e.target.value,
                           }))
                         }
-                        className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white font-mono text-[13px] text-[#0F2544]"
+                        className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#0B6B63]/40 bg-white font-mono text-[13px] text-[#0F2544]"
                       />
                     </div>
                   ))}
+              </div>
+
+              {/* Fleksibel: tambah bulan & tahun mana pun */}
+              <div className="pt-2 border-t border-[#DCE3EC] flex flex-wrap items-center gap-2">
+                <span className="text-[12px] font-semibold text-[#334E68]">Tambah bulan lain:</span>
+                <select
+                  aria-label="Pilih bulan KPI"
+                  value={newKpiMonth}
+                  onChange={(e) => setNewKpiMonth(Number(e.target.value))}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-[13px] text-[#0F2544]"
+                >
+                  {[
+                    'Januari',
+                    'Februari',
+                    'Maret',
+                    'April',
+                    'Mei',
+                    'Juni',
+                    'Juli',
+                    'Agustus',
+                    'September',
+                    'Oktober',
+                    'November',
+                    'Desember',
+                  ].map((name, idx) => (
+                    <option key={name} value={idx + 1}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={1900}
+                  max={9999}
+                  step={1}
+                  aria-label="Tahun KPI"
+                  value={newKpiYear}
+                  onChange={(e) => setNewKpiYear(e.target.value)}
+                  className="w-24 min-h-[36px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white font-mono text-[13px] text-[#0F2544]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const y = Number(newKpiYear);
+                    if (!Number.isInteger(y) || y < 1900 || y > 9999) {
+                      setEditError('Tahun bulan KPI harus berupa 4 digit angka yang valid (1900–9999).');
+                      return;
+                    }
+                    const mm = String(newKpiMonth).padStart(2, '0');
+                    const key = `${y}-${mm}`;
+                    if (key in editKpiMonthly || periodMonths.some((pm) => pm.key === key)) {
+                      setEditError(`Bulan ${formatKpiMonthKey(key).label} sudah ada di daftar.`);
+                      return;
+                    }
+                    setEditError(null);
+                    setEditKpiMonthly((prev) => ({ ...prev, [key]: '' }));
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-[#0F2544] hover:bg-[#17345D] text-white text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah</span>
+                </button>
               </div>
             </div>
 

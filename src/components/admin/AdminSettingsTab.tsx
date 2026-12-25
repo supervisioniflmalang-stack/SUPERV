@@ -815,14 +815,14 @@ export function AdminSettingsTab({
     e.preventDefault();
     const clean = newAdminEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
-      onNotify('error', 'Format email panitia tidak valid.');
+      onNotify('error', 'Format email Supervision & Recruitment (HRD) tidak valid.');
       return;
     }
     try {
       await addAdminUser(clean, currentAdminEmail);
       setNewAdminEmail('');
       setAdmins(await listAdminUsers());
-      onNotify('success', `${clean} ditambahkan sebagai admin panitia.`);
+      onNotify('success', `${clean} ditambahkan sebagai admin Supervision & Recruitment (HRD).`);
     } catch (err) {
       onNotify('error', formatReadableError(err));
     }
@@ -1384,7 +1384,7 @@ export function AdminSettingsTab({
               Tampilkan Penilaiku
             </p>
             <p className="text-[14px] text-[#334E68]">
-              Bawaan menyala. Bila dimatikan, anggota melihat pemberitahuan bahwa fitur sedang dinonaktifkan panitia dan data tidak dapat dibaca.
+              Bawaan menyala. Bila dimatikan, anggota melihat pemberitahuan bahwa fitur sedang dinonaktifkan Supervision &amp; Recruitment (HRD) dan data tidak dapat dibaca.
             </p>
           </div>
           <button
@@ -1775,9 +1775,9 @@ export function AdminSettingsTab({
         <div className="flex items-start gap-2.5">
           <Shield className="w-4 h-4 text-[#0D9488] shrink-0 mt-1" />
           <div>
-            <h3 className="text-base font-bold text-[#0F2544]">Daftar Email Admin Panitia</h3>
+            <h3 className="text-base font-bold text-[#0F2544]">Daftar Email Supervision &amp; Recruitment (HRD)</h3>
             <p className="mt-1 text-xs text-[#4A607A]">
-              Admin utama: <span className="font-mono font-semibold">{PRIMARY_ADMIN_EMAIL}</span>
+              Akun utama: <span className="font-mono font-semibold">{PRIMARY_ADMIN_EMAIL}</span>
             </p>
           </div>
         </div>
@@ -1787,7 +1787,7 @@ export function AdminSettingsTab({
             <form onSubmit={handleAddAdmin} className="flex flex-col sm:flex-row gap-2.5">
               <input
                 type="email"
-                placeholder="email.panitia@gmail.com"
+                placeholder="email.hrd@gmail.com"
                 value={newAdminEmail}
                 onChange={(e) => setNewAdminEmail(e.target.value)}
                 className="flex-1 min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] text-sm"
@@ -1822,7 +1822,7 @@ export function AdminSettingsTab({
 
         <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs text-[#4A607A] leading-relaxed">
           <strong className="text-[#0F2544]">Catatan Keamanan Sebelum Disebarkan:</strong>{' '}
-          Cek file <span className="font-mono">firestore.rules</span> sebelum publikasi, batasi akses pemilik proyek Firebase hanya ke panitia inti,
+          Cek file <span className="font-mono">firestore.rules</span> sebelum publikasi, batasi akses pemilik proyek Firebase hanya ke tim Supervision &amp; Recruitment (HRD),
           dan gunakan tombol <em>Buat Ulang Semua Kode</em> bila kode awal dibuat dari rumus spreadsheet.
           Pengiriman email dilakukan langsung dari akun Gmail Anda (izin hanya disimpan di memori sementara selama sesi terbuka).
         </div>

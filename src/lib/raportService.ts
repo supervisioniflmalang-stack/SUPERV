@@ -553,7 +553,7 @@ export async function verifyMemberRaportOtp(
 ): Promise<boolean> {
   if (!snapshot.otpHash) return false;
   if (snapshot.otpExpiresAt > 0 && Date.now() > snapshot.otpExpiresAt) {
-    throw new Error('Kode OTP sudah kedaluwarsa. Minta panitia mengirim ulang kode OTP.');
+    throw new Error('Kode OTP sudah kedaluwarsa. Minta Manajer Supervision & Recruitment (HRD), Andika Dwi, mengirim ulang kode OTP.');
   }
   const candidate = await hashRaportOtp(periodId, codeHash, otpInput);
   return candidate === snapshot.otpHash;

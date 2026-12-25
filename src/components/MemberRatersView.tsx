@@ -205,12 +205,12 @@ export function MemberRatersView({
               <EyeOff className="w-7 h-7" />
             </div>
             <h2 className="text-[20px] font-bold text-[#0F2544]">
-              Fitur Penilaiku sedang dinonaktifkan panitia
+              Fitur Penilaiku sedang dinonaktifkan Supervision &amp; Recruitment (HRD)
             </h2>
             <p className="text-[16px] text-[#1E3454] max-w-lg mx-auto leading-relaxed">
-              Pengurus sedang menyembunyikan daftar penilai untuk periode ini. Menu ini tetap
-              tersedia dan akan menampilkan daftar begitu panitia menyalakan kembali saklar
-              &ldquo;Tampilkan Penilaiku&rdquo;.
+              Supervision &amp; Recruitment (HRD) sedang menyembunyikan daftar penilai untuk periode ini. Menu ini tetap
+              tersedia dan akan menampilkan daftar begitu saklar
+              &ldquo;Tampilkan Penilaiku&rdquo; dinyalakan kembali.
             </p>
           </section>
         ) : loading ? (
@@ -236,7 +236,7 @@ export function MemberRatersView({
               </h2>
               <p className="text-[16px] text-[#1E3454] leading-relaxed">
                 {statusMessage ||
-                  'Minta pengurus menekan tombol "Sinkronkan" dan memastikan aturan keamanan (Firestore rules) terbaru sudah diterbitkan.'}
+                  'Minta Supervision & Recruitment (HRD) menekan tombol "Sinkronkan" dan memastikan aturan keamanan (Firestore rules) terbaru sudah diterbitkan.'}
               </p>
             </div>
             <div className="pt-1">
@@ -258,7 +258,7 @@ export function MemberRatersView({
             </div>
             <h2 className="text-[20px] font-bold text-[#0F2544]">Belum ada daftar penilai</h2>
             <p className="text-[16px] text-[#1E3454]">
-              Daftar penilai akan tampil di sini setelah panitia menyelesaikan pembagian dan
+              Daftar penilai akan tampil di sini setelah Supervision &amp; Recruitment (HRD) menyelesaikan pembagian dan
               sinkronisasi data.
             </p>
           </section>

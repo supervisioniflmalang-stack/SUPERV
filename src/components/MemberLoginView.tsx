@@ -220,7 +220,7 @@ export function MemberLoginView({ periodName, onSuccess, onOpenAdmin }: MemberLo
           onClick={onOpenAdmin}
           className="min-h-[44px] px-2 hover:text-[#0F2544] underline underline-offset-4 cursor-pointer"
         >
-          Portal Pengurus
+          Panel Supervision &amp; Recruitment (HRD)
         </button>
       </footer>
     </div>

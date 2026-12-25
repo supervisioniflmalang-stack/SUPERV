@@ -89,7 +89,7 @@ export function MemberProfileView({
     ratersState.status === 'loading'
       ? 'Memeriksa penilai...'
       : ratersState.status === 'disabled'
-        ? 'Dimatikan oleh panitia'
+        ? 'Dimatikan Supervision & Recruitment (HRD)'
         : ratersState.status === 'unsynced'
           ? 'Belum disinkronkan'
           : ratersState.status === 'permission_denied'
@@ -309,7 +309,7 @@ export function MemberProfileView({
                   ? 'Memeriksa status raport...'
                   : raportPublished
                     ? 'Raport sudah terbit dan siap diunduh di Profil Saya.'
-                    : 'Raport belum terbit — menunggu panitia HRD.'}
+                    : 'Raport belum terbit — menunggu Supervision & Recruitment (HRD).'}
               </p>
             </div>
           </div>

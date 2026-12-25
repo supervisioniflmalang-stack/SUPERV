@@ -58,7 +58,7 @@ export const COPY_GROUPS: CopyGroupDef[] = [
   {
     id: 'admin',
     label: 'Panel Admin',
-    description: 'Nama sub-panel dan kelompok menu di halaman pengurus.',
+    description: 'Nama sub-panel dan kelompok menu di halaman Supervision & Recruitment (HRD).',
   },
   {
     id: 'pdf',
@@ -97,7 +97,7 @@ export const COPY_FIELDS: CopyFieldDef[] = [
     key: 'login_hero_desc',
     label: 'Penjelasan Kiri',
     group: 'login',
-    defaultValue: 'Cukup masukkan kode 5 digit dari panitia HRD. Semua jawaban dan raportmu dijaga kerahasiaannya.',
+    defaultValue: 'Cukup masukkan kode 5 digit dari Supervision & Recruitment (HRD). Semua jawaban dan raportmu dijaga kerahasiaannya.',
     multiline: true,
     maxLength: 280,
   },
@@ -108,7 +108,7 @@ export const COPY_FIELDS: CopyFieldDef[] = [
     key: 'login_form_desc',
     label: 'Petunjuk Kode',
     group: 'login',
-    defaultValue: 'Tulis persis 5 angka dari pesan panitia, termasuk angka 0 di depan.',
+    defaultValue: 'Tulis persis 5 angka dari pesan Supervision & Recruitment (HRD), termasuk angka 0 di depan.',
     multiline: true,
     maxLength: 200,
   },
@@ -118,9 +118,9 @@ export const COPY_FIELDS: CopyFieldDef[] = [
     key: 'login_forgot_help',
     label: 'Teks Bantuan Lupa Kode',
     group: 'login',
-    defaultValue: 'Lupa kode? Hubungi tim Supervision & Recruitment (HRD) agar kode dikirim ulang.',
+    defaultValue: 'Lupa kode? Hubungi Manajer Supervision & Recruitment (HRD), Andika Dwi, agar kode dikirim ulang.',
     multiline: true,
-    maxLength: 200,
+    maxLength: 240,
   },
 
   // Beranda Anggota
@@ -217,7 +217,7 @@ export const COPY_FIELDS: CopyFieldDef[] = [
   { key: 'profile_prefs_section', label: 'Judul Pengaturan Pribadi', group: 'profil_raport', defaultValue: 'Pengaturan Pribadi', maxLength: 60 },
 
   // Panel Admin
-  { key: 'admin_subtitle', label: 'Subjudul Sidebar Admin', group: 'admin', defaultValue: 'Panel Pengurus', maxLength: 50 },
+  { key: 'admin_subtitle', label: 'Subjudul Sidebar Admin', group: 'admin', defaultValue: 'Supervision & Recruitment (HRD)', maxLength: 50 },
   { key: 'admin_group_main', label: 'Grup Menu Utama', group: 'admin', defaultValue: 'Utama', maxLength: 30 },
   { key: 'admin_group_manage', label: 'Grup Menu Kelola', group: 'admin', defaultValue: 'Kelola', maxLength: 30 },
   { key: 'admin_group_monitor', label: 'Grup Menu Pantau', group: 'admin', defaultValue: 'Pantau', maxLength: 30 },
@@ -269,7 +269,7 @@ export const COPY_FIELDS: CopyFieldDef[] = [
   },
   { key: 'pdf_score_final_label', label: 'Label Nilai Akhir', group: 'pdf', defaultValue: 'Nilai Akhir', maxLength: 40 },
   { key: 'pdf_score_grade_label', label: 'Label Predikat', group: 'pdf', defaultValue: 'Predikat', maxLength: 40 },
-  { key: 'pdf_comp_kpi_title', label: 'Judul Komponen KPI', group: 'pdf', defaultValue: 'KPI Individu', maxLength: 50 },
+  { key: 'pdf_comp_kpi_title', label: 'Judul Komponen KPI', group: 'pdf', defaultValue: 'Key Performance Indicator (KPI)', maxLength: 80 },
   { key: 'pdf_comp_att_title', label: 'Judul Komponen Kehadiran', group: 'pdf', defaultValue: 'Kehadiran & Keaktifan', maxLength: 50 },
   { key: 'pdf_comp_peer_title', label: 'Judul Komponen Peer', group: 'pdf', defaultValue: 'Nilai Peer', maxLength: 50 },
   { key: 'pdf_formula_title', label: 'Judul Kotak Rumus', group: 'pdf', defaultValue: 'Rumus Perhitungan Nilai Akhir', maxLength: 80 },
@@ -284,7 +284,7 @@ export const COPY_FIELDS: CopyFieldDef[] = [
     multiline: true,
     maxLength: 260,
   },
-  { key: 'pdf_superior_note_title', label: 'Judul Catatan Atasan', group: 'pdf', defaultValue: 'Catatan dari Atasan (KPI)', maxLength: 80 },
+  { key: 'pdf_superior_note_title', label: 'Judul Catatan Atasan', group: 'pdf', defaultValue: 'Catatan dari Atasan — Key Performance Indicator (KPI)', maxLength: 80 },
   { key: 'pdf_peer_msg_title', label: 'Judul Pesan Anonim Rekan', group: 'pdf', defaultValue: 'Pesan Anonim Rekan', maxLength: 80 },
   { key: 'pdf_sec3_kicker', label: 'Kicker Bagian 03', group: 'pdf', defaultValue: 'Bagian 03', maxLength: 40 },
   { key: 'pdf_sec3_title', label: 'Judul Bagian 03 (Lampiran)', group: 'pdf', defaultValue: 'Lampiran', maxLength: 80 },
@@ -302,9 +302,9 @@ export const COPY_FIELDS: CopyFieldDef[] = [
     key: 'pdf_attach_note',
     label: 'Catatan Penutup Lampiran',
     group: 'pdf',
-    defaultValue: 'Catatan: Tautan berkas dikelola oleh Supervision & Recruitment (HRD). Kalau ada ketidaksesuaian data, silakan hubungi tim HRD.',
+    defaultValue: 'Catatan: Tautan berkas dikelola oleh Supervision & Recruitment (HRD). Kalau ada ketidaksesuaian data, silakan hubungi Manajer Supervision & Recruitment, Andika Dwi.',
     multiline: true,
-    maxLength: 260,
+    maxLength: 280,
   },
   {
     key: 'pdf_cover_title_tpl',
@@ -343,9 +343,9 @@ export const COPY_FIELDS: CopyFieldDef[] = [
     key: 'pdf_closing_contact',
     label: 'Kontak Organisasi (Penutup)',
     group: 'pdf',
-    defaultValue: 'Supervision & Recruitment (HRD) · Hubungi pengurus bila ada pertanyaan mengenai isi raport ini.',
+    defaultValue: 'Supervision & Recruitment (HRD) · Bantuan & informasi: Manajer Supervision & Recruitment, Andika Dwi (supervisioniflmalang@gmail.com).',
     multiline: true,
-    maxLength: 220,
+    maxLength: 240,
   },
 ];
 

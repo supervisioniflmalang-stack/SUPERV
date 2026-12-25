@@ -185,7 +185,7 @@ export async function loginMemberWithCode(rawCode: string): Promise<MemberPortal
 
   const period = await getActivePeriodInfo();
   if (!period) {
-    throw new Error('Periode penilaian belum disiapkan oleh panitia. Silakan hubungi tim S&R.');
+    throw new Error('Periode penilaian belum disiapkan oleh Supervision & Recruitment (HRD). Silakan hubungi Manajer Supervision & Recruitment, Andika Dwi.');
   }
 
   const codeHash = await hashMemberCode(period.id, code);
@@ -197,7 +197,7 @@ export async function loginMemberWithCode(rawCode: string): Promise<MemberPortal
   }
 
   if (!bundle.portal.active) {
-    throw new Error('Akun Anda sedang dinonaktifkan pada periode ini. Hubungi panitia S&R.');
+    throw new Error('Akun Anda sedang dinonaktifkan pada periode ini. Hubungi Manajer Supervision & Recruitment (HRD), Andika Dwi.');
   }
 
   clearLoginAttempts();
@@ -1716,7 +1716,7 @@ export async function fetchMemberRatersStatusDetailed(
       return {
         status: 'unsynced',
         rows: [],
-        message: 'Data penilai belum disinkronkan oleh panitia. Minta pengurus menekan tombol "Sinkronkan" agar daftar penilai muncul di sini.',
+        message: 'Data penilai belum disinkronkan oleh Supervision & Recruitment (HRD). Minta tombol "Sinkronkan" dijalankan agar daftar penilai muncul di sini.',
       };
     }
     const data = listSnap.data() as RaterListDoc;
@@ -1755,7 +1755,7 @@ export async function fetchMemberRatersStatusDetailed(
       return {
         status: 'permission_denied',
         rows: [],
-        message: 'Akses daftar penilai ditolak oleh aturan keamanan (Firestore rules). Pastikan fitur "Tampilkan Penilaiku" menyala dan rules terbaru sudah diterbitkan oleh pengurus.',
+        message: 'Akses daftar penilai ditolak oleh aturan keamanan (Firestore rules). Pastikan fitur "Tampilkan Penilaiku" menyala dan rules terbaru sudah diterbitkan oleh Supervision & Recruitment (HRD).',
       };
     }
     return {

@@ -68,7 +68,7 @@ export const BG_SLOT_META: Record<
   },
   admin: {
     label: 'Portal Admin',
-    description: 'Latar panel pengurus di HP & desktop.',
+    description: 'Latar panel Supervision & Recruitment (HRD) di HP & desktop.',
     frame: 'desktop',
     docId: 'bg_admin',
   },

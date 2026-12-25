@@ -12,7 +12,7 @@ export const MEMBER_GREETING_TITLE = 'Halo, Leaders';
 export const MEMBER_INTRO_TEXT =
   'Mengingat beberapa program dan proyek telah berjalan, saatnya kita saling melakukan evaluasi. Mohon isi setiap butir dengan jujur, objektif, dan membangun.';
 export const MEMBER_CLOSING_TEXT =
-  'Salam, Supervision & Recruitment (Human Resources Development).';
+  'Salam, Supervision & Recruitment (HRD).';
 
 export const DEFAULT_QUESTIONS: string[] = [
   'Apakah Dia menyelesaikan tugasnya dengan baik dan tepat waktu?',

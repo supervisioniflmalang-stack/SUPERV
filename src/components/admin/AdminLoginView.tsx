@@ -49,7 +49,7 @@ export function AdminLoginView({
               </h1>
               <p className="mt-2.5 text-[16px] text-[#4A5D75] leading-relaxed">
                 Akun <strong className="text-[#0F2544]">{unauthorizedEmail}</strong> belum terdaftar
-                sebagai pengurus. Masuk dengan akun admin utama ({PRIMARY_ADMIN_EMAIL}).
+                sebagai pengelola Supervision &amp; Recruitment (HRD). Masuk dengan akun utama ({PRIMARY_ADMIN_EMAIL}).
               </p>
               <div className="mt-7 space-y-3">
                 <button
@@ -72,10 +72,10 @@ export function AdminLoginView({
           ) : (
             <>
               <h1 className="mt-5 text-[28px] font-bold text-[#0F2544] tracking-tight leading-tight">
-                Masuk Pengurus
+                Masuk Supervision &amp; Recruitment (HRD)
               </h1>
               <p className="mt-2.5 text-[16px] text-[#4A5D75] leading-relaxed">
-                Gunakan akun Google pengurus untuk mengelola anggota, memantau progres, dan menerbitkan raport.
+                Gunakan akun Google Supervision &amp; Recruitment (HRD) untuk mengelola anggota, memantau progres, dan menerbitkan raport.
               </p>
 
               {error && (
@@ -116,7 +116,7 @@ export function AdminLoginView({
               </button>
 
               <p className="mt-5 text-[13px] text-[#52637A] leading-relaxed">
-                Khusus email pengurus yang diizinkan. Default: <span className="font-mono">{PRIMARY_ADMIN_EMAIL}</span>
+                Khusus email Supervision &amp; Recruitment (HRD) yang diizinkan. Default: <span className="font-mono">{PRIMARY_ADMIN_EMAIL}</span>
               </p>
             </>
           )}

@@ -346,7 +346,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
             type="button"
             onMouseEnter={sidebar.handleEdgeEnter}
             onClick={sidebar.openTemporarily}
-            aria-label="Tampilkan menu pengurus"
+            aria-label="Tampilkan menu Supervision & Recruitment (HRD)"
             title="Arahkan kursor atau klik untuk membuka menu"
             className={`sidebar-edge-handle hidden lg:flex fixed left-0 z-40 w-5 h-20 rounded-r-full items-center justify-center text-[#0F2544] cursor-pointer ${
               sidebar.isHovered ? 'opacity-0 pointer-events-none' : 'opacity-90'
@@ -405,7 +405,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
           </button>
         </div>
 
-        <nav className="flex-1 p-3.5 space-y-5 overflow-y-auto" aria-label="Menu Pengurus">
+        <nav className="flex-1 p-3.5 space-y-5 overflow-y-auto" aria-label="Menu Supervision & Recruitment (HRD)">
           {NAV_GROUPS.map((group) => {
             const groupLabel =
               group === 'Utama'
@@ -682,7 +682,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
         <FloatingBottomTabBar
           items={mobileItems}
           active={activeMobileKey}
-          ariaLabel="Navigasi Pengurus"
+          ariaLabel="Navigasi Supervision & Recruitment (HRD)"
           onSelect={(key) => {
             if (key === 'more') {
               setMoreOpen(true);

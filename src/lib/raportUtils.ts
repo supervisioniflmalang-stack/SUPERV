@@ -250,7 +250,7 @@ export function resolveRaportAttachments(
   if (kpiUrl) {
     list.push({
       id: 'default-kpi',
-      title: 'Berkas Mentah KPI Individu',
+      title: 'Berkas Mentah Key Performance Indicator (KPI)',
       url: kpiUrl,
       description: override?.kpiUrl?.trim()
         ? `Rekap KPI untuk departemen ${department}.`
@@ -308,7 +308,7 @@ export function getSnapshotAttachments(snapshot: PublishedRaport): RaportAttachm
   if (snapshot.driveLinks?.kpiUrl?.trim()) {
     fallback.push({
       id: 'legacy-kpi',
-      title: 'Berkas Mentah KPI Individu',
+      title: 'Berkas Mentah Key Performance Indicator (KPI)',
       url: snapshot.driveLinks.kpiUrl.trim(),
       description: `Rekap data KPI untuk ${snapshot.department || 'periode ini'}.`,
       scope: 'general',
@@ -488,7 +488,7 @@ export function computeRaportForMember(params: {
   const available: Array<'kpi' | 'attendance' | 'peer'> = [];
   const missing: string[] = [];
   if (kpiScore !== null) available.push('kpi');
-  else missing.push('KPI Individu');
+  else missing.push('Key Performance Indicator (KPI)');
   if (attendanceComponent !== null) available.push('attendance');
   else missing.push('Kehadiran & Keaktifan');
   if (peerScore !== null) available.push('peer');

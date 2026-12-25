@@ -78,7 +78,7 @@ export function buildInvitationEmail(
     profile.map(([label, value]) => `${label}: ${value}\n`).join('') +
     `\nBerikut kode unik Anda untuk mengisi peer assessment: ${kodeUnik}\n` +
     `Silakan isi formulir pada tautan berikut:\n${safeUrl}\n\n` +
-    `Salam,\nSupervision & Recruitment - Human Resource Development`;
+    `Salam,\nSupervision & Recruitment (HRD)\nBantuan: Manajer Supervision & Recruitment, Andika Dwi (supervisioniflmalang@gmail.com)`;
 
   const profileHtml = profile.length
     ? `<p style="margin:14px 0 0; font-size:15px; line-height:1.75; color:#334E68;">${profile
@@ -191,7 +191,7 @@ export function buildRaportOtpEmail(params: {
     `Gunakan kode OTP berikut untuk membuka raport Anda: ${otp}\n\n` +
     `Buka aplikasi: ${safeUrl}\n` +
     `Kode OTP berlaku selama 24 jam. Jangan bagikan kode ini kepada siapa pun.\n\n` +
-    `Salam,\nSupervision & Recruitment - Human Resource Development`;
+    `Salam,\nSupervision & Recruitment (HRD)\nBantuan: Manajer Supervision & Recruitment, Andika Dwi (supervisioniflmalang@gmail.com)`;
 
   const htmlBody = renderEmail({
     kickerHtml: periodEsc,

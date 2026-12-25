@@ -127,7 +127,7 @@ interface RaportDocumentProps {
 }
 
 function extractYear(periodName: string, publishedAt?: { toDate?: () => Date }): string {
-  const m = String(periodName ?? '').match(/\b(20\d{2}(?:\/20\d{2})?)\b/);
+  const m = String(periodName ?? '').match(/\b(\d{4}(?:\/\d{4})?)\b/);
   if (m) return m[1];
   try {
     const dt = publishedAt?.toDate ? publishedAt.toDate() : new Date();
@@ -141,7 +141,7 @@ function extractYear(periodName: string, publishedAt?: { toDate?: () => Date }):
 function formatPeriodLabel(periodName: string): string {
   const clean = String(periodName ?? '').trim();
   if (!clean) return 'Periode —';
-  return /^(periode|term)\b/i.test(clean) ? clean : `Periode ${clean}`;
+  return /^(periode|term|masa\s+jabatan)\b/i.test(clean) ? clean : `Periode ${clean}`;
 }
 
 function formatDateId(publishedAt?: { toDate?: () => Date }): string {
@@ -1321,9 +1321,9 @@ function RaportPdfDocument({
       explain:
         snapshot.kpiScore !== null
           ? monthlyKpiEntries.length > 0
-            ? `Rata-rata capaian KPI dari ${monthlyKpiEntries.length} bulan yang dinilai oleh atasan.`
+            ? `Rata-rata capaian Key Performance Indicator (KPI) dari ${monthlyKpiEntries.length} bulan yang dinilai oleh atasan.`
             : 'Capaian target kerja dan tanggung jawab utama berdasarkan penilaian atasan.'
-          : 'Data KPI belum tersedia pada periode ini sehingga tidak dihitung sebagai 0.',
+          : 'Data Key Performance Indicator (KPI) belum tersedia pada periode ini sehingga tidak dihitung sebagai 0.',
       icon: 'target' as const,
     },
     {
