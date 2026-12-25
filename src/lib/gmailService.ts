@@ -81,7 +81,7 @@ export function buildInvitationEmail(
     `Salam,\nSupervision & Recruitment - Human Resource Development`;
 
   const profileHtml = profile.length
-    ? `<p style="margin:14px 0 0; font-size:14px; line-height:1.8; color:#334E68;">${profile
+    ? `<p style="margin:14px 0 0; font-size:15px; line-height:1.75; color:#334E68;">${profile
         .map(([label, value]) => `${label}: <strong style="color:#0F2544;">${escapeHtml(value)}</strong>`)
         .join('<br>')}</p>`
     : '';
@@ -91,7 +91,7 @@ export function buildInvitationEmail(
     titleHtml: 'Saatnya Peer Assessment',
     leadHtml: 'Isi setiap butir dengan jujur, objektif, dan membangun.',
     greetingHtml: `Halo, Leaders <strong>${namaEsc}</strong>`,
-    bodyHtml: `<p style="margin:0; font-size:14px; line-height:1.7; color:#334E68;">Ini kode unik pribadimu untuk masuk ke portal dan mengisi penilaian.</p>${profileHtml}`,
+    bodyHtml: `<p style="margin:0; font-size:15px; line-height:1.68; color:#334E68;">Ini kode unik pribadimu untuk masuk ke portal dan mengisi penilaian.</p>${profileHtml}`,
     codeLabel: 'Kode unik 5 digit',
     codeHtml: escapeHtml(kodeUnik),
     copyUrlHtml: escapeHtml(buildCopyUrl(safeUrl, kodeUnik)),
@@ -198,7 +198,7 @@ export function buildRaportOtpEmail(params: {
     titleHtml: 'Raport kamu sudah terbit',
     leadHtml: 'Lihat capaian kinerja, kehadiran dan keaktifan, serta penilaian sejawatmu.',
     greetingHtml: `Halo, Leaders <strong>${namaEsc}</strong>`,
-    bodyHtml: '<p style="margin:0; font-size:14px; line-height:1.7; color:#334155;">Masuk memakai kode unik 5 digit, lalu masukkan OTP ini untuk membuka <strong>Raport Saya</strong>.</p>',
+    bodyHtml: '<p style="margin:0; font-size:15px; line-height:1.68; color:#334E68;">Masuk memakai kode unik 5 digit, lalu masukkan OTP ini untuk membuka <strong>Raport Saya</strong>.</p>',
     codeLabel: 'Kode OTP',
     codeHtml: otpEsc,
     copyUrlHtml: escapeHtml(buildCopyUrl(safeUrl, otp)),
@@ -306,7 +306,7 @@ export function buildReminderEmail(params: {
     titleHtml: 'Pengingat Peer Assessment',
     leadHtml: `Masih tersisa ${remaining} dari ${total} rekan yang perlu kamu nilai.`,
     greetingHtml: `Halo, Leaders <strong>${namaEsc}</strong>`,
-    bodyHtml: `<p style="margin:0; font-size:14px; line-height:1.7; color:#334E68;">Saat ini masih tersisa <strong>${remaining} dari ${total}</strong> rekan yang perlu kamu nilai${deadlineText}. Mohon isi dengan jujur, objektif, dan membangun.</p>`,
+    bodyHtml: `<p style="margin:0; font-size:15px; line-height:1.68; color:#334E68;">Saat ini masih tersisa <strong>${remaining} dari ${total}</strong> rekan yang perlu kamu nilai${deadlineText}. Mohon isi dengan jujur, objektif, dan membangun.</p>`,
     codeLabel: 'Kode unik 5 digit',
     codeHtml: escapeHtml(kodeUnik),
     copyUrlHtml: escapeHtml(buildCopyUrl(safeUrl, kodeUnik)),
