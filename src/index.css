@@ -28,7 +28,9 @@
   color-scheme: light only;
   supported-color-schemes: light only;
   --spring-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fluid-ease: cubic-bezier(0.19, 1, 0.22, 1);
   --soft-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --drawer-ease: cubic-bezier(0.28, 0.92, 0.32, 1);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-top: env(safe-area-inset-top, 0px);
 
@@ -247,9 +249,9 @@
 
 .sidebar-drawer {
   transition:
-    transform 340ms var(--spring-ease),
-    opacity 240ms var(--soft-ease),
-    box-shadow 300ms var(--soft-ease);
+    transform 420ms var(--fluid-ease),
+    opacity 280ms var(--soft-ease),
+    box-shadow 360ms var(--soft-ease);
   will-change: transform, opacity;
 }
 
@@ -265,9 +267,9 @@
     0 8px 24px -8px rgba(9, 24, 46, 0.28),
     inset -1px 0 0 rgba(255, 255, 255, 0.95);
   transition:
-    transform 240ms var(--spring-ease),
-    opacity 200ms ease,
-    background-color 200ms ease;
+    transform 300ms var(--fluid-ease),
+    opacity 260ms var(--soft-ease),
+    background-color 240ms var(--soft-ease);
 }
 
 .sidebar-edge-handle:hover {
@@ -517,21 +519,22 @@ html[data-photo-bg="true"] footer button {
   white-space: nowrap;
   cursor: pointer;
   transition:
-    transform 200ms var(--spring-ease),
-    background-color 180ms ease,
-    box-shadow 200ms ease,
-    opacity 180ms ease,
-    color 180ms ease;
+    transform 280ms var(--fluid-ease),
+    background-color 220ms var(--soft-ease),
+    box-shadow 260ms var(--soft-ease),
+    opacity 200ms ease,
+    color 200ms ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .ios-btn:hover:not(:disabled) {
-    transform: translate3d(0, -1px, 0);
+    transform: translate3d(0, -1.5px, 0);
   }
 }
 
 .ios-btn:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.965);
+  transition-duration: 110ms;
 }
 
 .ios-btn:disabled {
@@ -634,7 +637,7 @@ html[data-photo-bg="true"] footer button {
   background: #FFFFFF;
   box-shadow: 0 2px 6px rgba(9, 24, 46, 0.24);
   transform: translate3d(2px, 0, 0);
-  transition: transform 240ms var(--spring-ease);
+  transition: transform 320ms var(--fluid-ease);
 }
 
 .ios-switch[data-checked="true"] .ios-switch-thumb {
@@ -661,11 +664,17 @@ html[data-photo-bg="true"] footer button {
 }
 
 .press-scale {
-  transition: transform 180ms var(--spring-ease), opacity 180ms ease, background-color 180ms ease, border-color 180ms ease;
+  transition:
+    transform 260ms var(--fluid-ease),
+    opacity 220ms var(--soft-ease),
+    background-color 220ms var(--soft-ease),
+    border-color 220ms var(--soft-ease),
+    box-shadow 240ms var(--soft-ease);
 }
 
 .press-scale:active:not(:disabled) {
   transform: scale(0.97);
+  transition-duration: 110ms;
 }
 
 /* ============================================================
@@ -674,7 +683,7 @@ html[data-photo-bg="true"] footer button {
 @keyframes pageEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.992);
+    transform: translate3d(0, 14px, 0) scale(0.994);
   }
   to {
     opacity: 1;
@@ -685,7 +694,7 @@ html[data-photo-bg="true"] footer button {
 @keyframes cardEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 16px, 0) scale(0.98);
+    transform: translate3d(0, 16px, 0) scale(0.984);
   }
   to {
     opacity: 1;
@@ -696,7 +705,7 @@ html[data-photo-bg="true"] footer button {
 @keyframes sheetUp {
   from {
     opacity: 0;
-    transform: translate3d(0, 40px, 0);
+    transform: translate3d(0, 36px, 0);
   }
   to {
     opacity: 1;
@@ -707,11 +716,11 @@ html[data-photo-bg="true"] footer button {
 @keyframes modalPop {
   from {
     opacity: 0;
-    transform: scale(0.94);
+    transform: translate3d(0, 10px, 0) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -772,38 +781,38 @@ html[data-photo-bg="true"] footer button {
 }
 
 .animate-page-enter {
-  animation: pageEnter 280ms var(--spring-ease) backwards;
+  animation: pageEnter 400ms var(--fluid-ease) backwards;
 }
 
 .animate-card-enter {
-  animation: cardEnter 340ms var(--spring-ease) both;
-  animation-delay: calc(var(--stagger, 0) * 40ms);
+  animation: cardEnter 460ms var(--fluid-ease) both;
+  animation-delay: calc(var(--stagger, 0) * 45ms);
 }
 
 .animate-sheet-up {
-  animation: sheetUp 320ms var(--spring-ease) both;
+  animation: sheetUp 380ms var(--fluid-ease) both;
 }
 
 @media (min-width: 640px) {
   .animate-sheet-up {
-    animation: modalPop 260ms var(--spring-ease) both;
+    animation: modalPop 340ms var(--fluid-ease) both;
   }
 }
 
 .animate-toast-drop {
-  animation: toastDrop 300ms var(--spring-ease) both;
+  animation: toastDrop 380ms var(--fluid-ease) both;
 }
 
 .animate-backdrop-fade {
-  animation: backdropFade 200ms ease both;
+  animation: backdropFade 260ms var(--soft-ease) both;
 }
 
 .animate-scale-pop {
-  animation: scalePop 280ms var(--spring-ease) both;
+  animation: scalePop 320ms var(--fluid-ease) both;
 }
 
 .animate-check-pop {
-  animation: checkPop 360ms var(--spring-ease) both;
+  animation: checkPop 420ms var(--fluid-ease) both;
 }
 
 /* Shimmer skeleton */
@@ -831,18 +840,20 @@ html[data-photo-bg="true"] footer button {
 /* Smooth progress fill using transform: scaleX */
 .progress-fill {
   transform-origin: left center;
-  transition: transform 380ms var(--spring-ease);
+  transition: transform 620ms var(--fluid-ease);
 }
 
 /* Subtle collapsible accordion using CSS grid rows */
 .disclosure-body {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 280ms var(--spring-ease);
+  transition: grid-template-rows 380ms var(--fluid-ease), opacity 280ms var(--soft-ease);
+  opacity: 0;
 }
 
 .disclosure-body[data-open="true"] {
   grid-template-rows: 1fr;
+  opacity: 1;
 }
 
 .disclosure-inner {

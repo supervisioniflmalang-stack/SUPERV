@@ -63,12 +63,17 @@ import {
   generate6DigitOtp,
   hasUnpublishedRaportChanges,
   isValidHttpUrl,
-  KPI_MONTHS,
   parseAndValidateAttendanceCsv,
   parseAndValidateKpiCsv,
   resolveLogoDisplayConfig,
   truncate2,
 } from '../../lib/raportUtils';
+import {
+  formatKpiMonthKey,
+  getKpiMonthsForPeriod,
+  getSortedKpiMonthlyEntries,
+  readKpiMonthValue,
+} from '../../lib/termRaport';
 import type {
   AdminDashboardData,
   ComputedRaport,
@@ -98,6 +103,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
   const { branding } = useBranding();
   const { copy } = useCopy();
   const { config: appearanceConfig, photos: appearancePhotos } = useAppearance();
+  const periodMonths = useMemo(() => getKpiMonthsForPeriod(period.name), [period.name]);
   const [subTab, setSubTab] = useState<SubTab>('rekap');
 
   const [loading, setLoading] = useState(true);
@@ -283,9 +289,15 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
         ? formatRaportScore(inp.kpiScore)
         : '';
     const monthlyMap: Record<string, string> = {};
-    for (const m of KPI_MONTHS) {
-      const mv = inp?.kpiMonthly?.[m.key];
-      monthlyMap[m.key] = mv !== null && mv !== undefined ? formatRaportScore(mv) : '';
+    for (const m of periodMonths) {
+      const mv = readKpiMonthValue(inp?.kpiMonthly, m);
+      monthlyMap[m.key] = mv !== null ? formatRaportScore(mv) : '';
+    }
+    // Preserve any extra saved month keys outside the current period's default slots
+    for (const extra of getSortedKpiMonthlyEntries(inp?.kpiMonthly)) {
+      if (!(extra.key in monthlyMap) && !periodMonths.some((pm) => pm.legacyKey === extra.key)) {
+        monthlyMap[extra.key] = formatRaportScore(extra.value);
+      }
     }
     const note = inp?.kpiNote ?? '';
     const att =
@@ -342,8 +354,8 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
       return truncate2(n);
     };
     const parsedMonthly: Record<string, number | null> = {};
-    for (const m of KPI_MONTHS) {
-      parsedMonthly[m.key] = tryParse(editKpiMonthly[m.key] ?? '');
+    for (const [key, rawVal] of Object.entries(editKpiMonthly)) {
+      parsedMonthly[key] = tryParse(rawVal ?? '');
     }
     const monthlyAvg = computeKpiMonthlyAverage(parsedMonthly);
     const prev = inputs[editMemberId];
@@ -397,13 +409,15 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     setEditError(null);
 
     const monthlyClean: Record<string, number | null> = {};
-    for (const m of KPI_MONTHS) {
-      const mRes = parseOptional0100(editKpiMonthly[m.key] ?? '', `KPI ${m.label}`);
+    for (const [key, rawVal] of Object.entries(editKpiMonthly)) {
+      const mRes = parseOptional0100(rawVal ?? '', `KPI ${formatKpiMonthKey(key).short}`);
       if (mRes.err) {
         setEditError(mRes.err);
         return;
       }
-      monthlyClean[m.key] = mRes.val;
+      if (mRes.val !== null) {
+        monthlyClean[key] = mRes.val;
+      }
     }
     const monthlyAvg = computeKpiMonthlyAverage(monthlyClean);
 
@@ -731,6 +745,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
       'Departemen',
       'Divisi',
       'KPI Individu',
+      'Rincian KPI Bulanan',
       'Kehadiran',
       'Keaktifan',
       'Rata-rata Kehadiran & Keaktifan',
@@ -744,47 +759,60 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
       'Status Penerbitan',
       'Catatan Atasan',
     ];
-    const rows = computedList.map((c) => [
-      c.member.code,
-      c.member.name,
-      c.member.role,
-      c.member.department,
-      c.member.division,
-      c.kpiScore !== null ? c.kpiScore.toFixed(2) : '',
-      c.attendanceRaw !== null ? c.attendanceRaw.toFixed(2) : '',
-      c.activenessRaw !== null ? c.activenessRaw.toFixed(2) : '',
-      c.attendanceComponent !== null ? c.attendanceComponent.toFixed(2) : '',
-      c.peerRawMean !== null ? c.peerRawMean.toFixed(2) : '',
-      c.peerScore !== null ? c.peerScore.toFixed(2) : '',
-      c.peerRaterCount,
-      c.peerExpectedCount,
-      c.finalScore !== null ? c.finalScore.toFixed(2) : '',
-      c.grade,
-      c.incompleteData ? `Ya (${c.missingComponents.join(', ')})` : 'Tidak',
-      publishedMap[c.member.id] ? `Terbit (v${publishedMap[c.member.id].version})` : 'Draf',
-      c.kpiNote,
-    ]);
+    const rows = computedList.map((c) => {
+      const monthlyDetail = getSortedKpiMonthlyEntries(c.kpiMonthly)
+        .map((e) => `${e.short}: ${formatRaportScore(e.value)}`)
+        .join(' | ');
+      return [
+        c.member.code,
+        c.member.name,
+        c.member.role,
+        c.member.department,
+        c.member.division,
+        c.kpiScore !== null ? c.kpiScore.toFixed(2) : '',
+        monthlyDetail,
+        c.attendanceRaw !== null ? c.attendanceRaw.toFixed(2) : '',
+        c.activenessRaw !== null ? c.activenessRaw.toFixed(2) : '',
+        c.attendanceComponent !== null ? c.attendanceComponent.toFixed(2) : '',
+        c.peerRawMean !== null ? c.peerRawMean.toFixed(2) : '',
+        c.peerScore !== null ? c.peerScore.toFixed(2) : '',
+        c.peerRaterCount,
+        c.peerExpectedCount,
+        c.finalScore !== null ? c.finalScore.toFixed(2) : '',
+        c.grade,
+        c.incompleteData ? `Ya (${c.missingComponents.join(', ')})` : 'Tidak',
+        publishedMap[c.member.id] ? `Terbit (v${publishedMap[c.member.id].version})` : 'Draf',
+        c.kpiNote,
+      ];
+    });
     downloadCsvFile(`rekap-raport-${period.id}.csv`, headers, rows);
     onNotify('success', 'CSV rekap raport seluruh anggota berhasil diunduh.');
   };
 
-  // --- CSV Templates pre-filled with all members (12 optional monthly KPI columns) ---
+  // --- CSV Templates pre-filled with all members (period year-month KPI columns + rata_rata_kpi) ---
   const handleDownloadKpiTemplate = () => {
     downloadCsvFile(
       `template-kpi-${period.id}.csv`,
-      ['kode', 'nama', ...KPI_MONTHS.map((m) => m.col), 'catatan_atasan'],
+      ['kode', 'nama', ...periodMonths.map((m) => m.col), 'rata_rata_kpi', 'catatan_atasan'],
       members.map((m) => {
         const inp = inputs[m.id];
-        const monthCells = KPI_MONTHS.map((mo) => {
-          const mv = inp?.kpiMonthly?.[mo.key];
-          return mv !== null && mv !== undefined ? truncate2(mv).toFixed(2) : '';
+        const monthCells = periodMonths.map((mo) => {
+          const mv = readKpiMonthValue(inp?.kpiMonthly, mo);
+          return mv !== null ? truncate2(mv).toFixed(2) : '';
         });
-        return [m.code, m.name, ...monthCells, inp?.kpiNote ?? ''];
+        const avgRes = computeKpiMonthlyAverage(inp?.kpiMonthly);
+        const avgVal = avgRes.average !== null ? avgRes.average : inp?.kpiScore ?? null;
+        const avgCell = avgVal !== null ? truncate2(avgVal).toFixed(2) : '';
+        return [m.code, m.name, ...monthCells, avgCell, inp?.kpiNote ?? ''];
       })
     );
+    const rangeLabel =
+      periodMonths.length > 0
+        ? `${periodMonths[0].short} – ${periodMonths[periodMonths.length - 1].short}`
+        : 'bulan';
     onNotify(
       'success',
-      'Template KPI 12 bulan (opsional, terisi semua anggota termasuk Executive Director) berhasil diunduh.'
+      `Template KPI (${rangeLabel} + kolom rata_rata_kpi, termasuk Executive Director) berhasil diunduh.`
     );
   };
 
@@ -807,7 +835,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      setKpiPreview(parseAndValidateKpiCsv(String(reader.result ?? ''), members));
+      setKpiPreview(parseAndValidateKpiCsv(String(reader.result ?? ''), members, period.name));
     };
     reader.readAsText(file, 'utf-8');
     e.target.value = '';
@@ -1359,9 +1387,13 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
               <div>
                 <h3 className="text-base font-bold text-[#0F2544]">1. Impor KPI Individu (CSV)</h3>
                 <p className="mt-1 text-xs sm:text-sm text-[#4A607A] leading-relaxed">
-                  Kolom: <span className="font-mono text-xs">kode, nama, kpi_januari ... kpi_desember, catatan_atasan</span>{' '}
+                  Kolom:{' '}
+                  <span className="font-mono text-xs">
+                    kode, nama, {periodMonths.map((m) => m.col).join(', ')}, rata_rata_kpi, catatan_atasan
+                  </span>{' '}
                   (juga mendukung format lama <span className="font-mono text-xs">nilai_kpi</span>).
-                  Tidak semua bulan wajib diisi — rata-rata dihitung otomatis dari bulan yang terisi (2 angka di belakang koma).
+                  Bersifat bebas: isi <strong>per bulan</strong> (rata-rata dihitung otomatis dari bulan yang terisi)
+                  atau kosongkan bulan dan isi <strong>rata_rata_kpi</strong> langsung (2 angka di belakang koma).
                   Alur: Executive Director menilai Direktur, Direktur menilai Manajer, Manajer menilai Staf (Executive Director juga memiliki nilai KPI).
                   Catatan boleh berisi koma dan baris baru.
                 </p>
@@ -2125,21 +2157,23 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
-                <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">KPI (0–100)</label>
+                <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">
+                  Rata-rata KPI (0–100)
+                </label>
                 <input
                   type="text"
                   inputMode="decimal"
-                  placeholder="Kosongkan jika kosong"
-                  disabled={KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '')}
+                  placeholder="Isi langsung atau per bulan"
+                  disabled={Object.values(editKpiMonthly).some((v) => (v ?? '').trim() !== '')}
                   value={
-                    KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '')
+                    Object.values(editKpiMonthly).some((v) => (v ?? '').trim() !== '')
                       ? formatRaportScore(liveEditPreview?.kpiScore)
                       : editKpi
                   }
                   onChange={(e) => setEditKpi(e.target.value)}
                   className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white font-mono text-[16px] text-[#0F2544] disabled:bg-[#F4F7FA] disabled:text-[#334E68]"
                 />
-                {KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '') && (
+                {Object.values(editKpiMonthly).some((v) => (v ?? '').trim() !== '') && (
                   <p className="mt-1 text-[11px] font-medium text-[#0B6B63]">
                     Otomatis dari rata-rata bulan terisi
                   </p>
@@ -2195,7 +2229,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
               </div>
             </div>
 
-            {/* Rincian KPI per Bulan (12 bulan opsional) */}
+            {/* Rincian KPI per Bulan (sesuai tahun-bulan periode) */}
             <div className="p-3.5 rounded-2xl bg-[#F4F7FA]/85 border border-[#DCE3EC] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -2203,15 +2237,17 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                     Rincian KPI per Bulan (Opsional, 2 desimal)
                   </p>
                   <p className="text-[12px] text-[#334E68]">
-                    Isi bulan yang dinilai saja (mis. Okt–Feb). Rata-rata dihitung otomatis.
+                    {periodMonths.length > 0
+                      ? `Periode: ${periodMonths[0].short} – ${periodMonths[periodMonths.length - 1].short}. Kosongkan semua bulan jika ingin mengisi Rata-rata KPI langsung.`
+                      : 'Isi bulan yang dinilai saja. Rata-rata dihitung otomatis.'}
                   </p>
                 </div>
-                {KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '') && (
+                {Object.values(editKpiMonthly).some((v) => (v ?? '').trim() !== '') && (
                   <button
                     type="button"
                     onClick={() => {
                       const cleared: Record<string, string> = {};
-                      for (const m of KPI_MONTHS) cleared[m.key] = '';
+                      for (const m of periodMonths) cleared[m.key] = '';
                       setEditKpiMonthly(cleared);
                     }}
                     className="text-[12px] font-semibold text-[#991B1B] hover:underline cursor-pointer"
@@ -2220,8 +2256,8 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-                {KPI_MONTHS.map((m) => (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                {periodMonths.map((m) => (
                   <div key={m.key}>
                     <label className="block text-[11px] font-semibold text-[#334E68] mb-0.5">
                       {m.short}
@@ -2237,10 +2273,36 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                           [m.key]: e.target.value,
                         }))
                       }
-                      className="w-full min-h-[36px] px-2 rounded-lg border border-[#CBD5E1] bg-white font-mono text-[13px] text-[#0F2544]"
+                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white font-mono text-[13px] text-[#0F2544]"
                     />
                   </div>
                 ))}
+                {Object.keys(editKpiMonthly)
+                  .filter(
+                    (k) =>
+                      !periodMonths.some((pm) => pm.key === k || pm.legacyKey === k) &&
+                      (editKpiMonthly[k] ?? '').trim() !== ''
+                  )
+                  .map((extraKey) => (
+                    <div key={extraKey}>
+                      <label className="block text-[11px] font-semibold text-[#334E68] mb-0.5">
+                        {formatKpiMonthKey(extraKey).short}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="—"
+                        value={editKpiMonthly[extraKey] ?? ''}
+                        onChange={(e) =>
+                          setEditKpiMonthly((prev) => ({
+                            ...prev,
+                            [extraKey]: e.target.value,
+                          }))
+                        }
+                        className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white font-mono text-[13px] text-[#0F2544]"
+                      />
+                    </div>
+                  ))}
               </div>
             </div>
 

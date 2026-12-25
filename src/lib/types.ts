@@ -278,6 +278,7 @@ export interface PeerItemAverage {
 export interface ComputedRaport {
   member: AdminMember;
   kpiScore: number | null;
+  kpiMonthly?: Record<string, number | null>;
   kpiNote: string;
   attendanceRaw: number | null;
   activenessRaw: number | null;
@@ -323,6 +324,7 @@ export interface PublishedRaport {
   otpExpiresAt: number;
   // Frozen snapshot values
   kpiScore: number | null;
+  kpiMonthly?: Record<string, number | null>;
   attendanceRaw: number | null;
   activenessRaw: number | null;
   attendanceComponent: number | null;

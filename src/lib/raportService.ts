@@ -25,10 +25,10 @@ import {
   DEFAULT_BRANDING,
   DEFAULT_RAPORT_CONFIG,
   hashRaportOtp,
-  KPI_MONTHS,
   resolveLogoDisplayConfig,
   truncate2,
 } from './raportUtils';
+import { isValidKpiMonthKey } from './termRaport';
 import type {
   AppBranding,
   PublishedRaport,
@@ -47,9 +47,11 @@ function sanitizeKpiMonthly(raw: unknown): Record<string, number | null> {
   const out: Record<string, number | null> = {};
   if (!raw || typeof raw !== 'object') return out;
   const src = raw as Record<string, unknown>;
-  for (const m of KPI_MONTHS) {
-    if (m.key in src) {
-      out[m.key] = sanitizeScore(src[m.key]);
+  for (const [key, val] of Object.entries(src)) {
+    if (!isValidKpiMonthKey(key)) continue;
+    const score = sanitizeScore(val);
+    if (score !== null) {
+      out[key] = score;
     }
   }
   return out;
@@ -471,6 +473,7 @@ export async function setRaportManualUnlock(params: {
     await setDoc(doc(db, 'periods', periodId, 'raport_inputs', memberId), {
       memberId,
       kpiScore: existingInput?.kpiScore ?? null,
+      kpiMonthly: sanitizeKpiMonthly(existingInput?.kpiMonthly),
       kpiNote: existingInput?.kpiNote ?? '',
       attendanceScore: existingInput?.attendanceScore ?? null,
       activenessScore: existingInput?.activenessScore ?? null,
@@ -518,6 +521,7 @@ export async function saveRaportOtpHash(params: {
     await setDoc(doc(db, 'periods', periodId, 'raport_inputs', memberId), {
       memberId,
       kpiScore: existingInput?.kpiScore ?? null,
+      kpiMonthly: sanitizeKpiMonthly(existingInput?.kpiMonthly),
       kpiNote: existingInput?.kpiNote ?? '',
       attendanceScore: existingInput?.attendanceScore ?? null,
       activenessScore: existingInput?.activenessScore ?? null,

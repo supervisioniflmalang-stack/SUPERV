@@ -24,6 +24,7 @@ import {
   formatWeightPct,
   resolveLogoDisplayConfig,
 } from '../lib/raportUtils';
+import { getSortedKpiMonthlyEntries } from '../lib/termRaport';
 import type { MemberPortal, Period, PublishedRaport } from '../lib/types';
 import { formatDeadlineId, getInitials } from '../lib/utils';
 import { AnimatedNumber } from './AnimatedNumber';
@@ -198,6 +199,8 @@ export function MemberRaportView({
         },
       ]
     : [];
+
+  const monthlyKpiEntries = snapshot ? getSortedKpiMonthlyEntries(snapshot.kpiMonthly) : [];
 
   const totalAssignments = portal.assignments.length;
   const roleLine =
@@ -393,6 +396,42 @@ export function MemberRaportView({
                   </div>
                 ))}
               </div>
+
+              {/* Monthly KPI Breakdown (shown only when admin entered monthly values) */}
+              {monthlyKpiEntries.length > 0 && (
+                <div className="p-4 sm:p-5 rounded-[18px] bg-white/85 border border-[#0F2544]/12 space-y-3 animate-card-enter">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[15px] font-bold text-[#0F2544]">
+                      Rincian {t('pdf_comp_kpi_title')} per Bulan
+                    </p>
+                    <p className="text-[13px] font-semibold text-[#0B6B63] tabular-nums">
+                      Rata-rata ({monthlyKpiEntries.length} bulan):{' '}
+                      {snapshot.kpiScore !== null ? formatRaportScore(snapshot.kpiScore) : '—'}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                    {monthlyKpiEntries.map((entry) => (
+                      <div
+                        key={entry.key}
+                        className="rounded-[14px] bg-[#F4F7FA] border border-[#0F2544]/10 px-3 py-2.5 space-y-1.5"
+                      >
+                        <p className="text-[12px] font-semibold text-[#334E68]">{entry.short}</p>
+                        <p className="text-[18px] font-bold text-[#0F2544] tabular-nums leading-none">
+                          {formatRaportScore(entry.value)}
+                        </p>
+                        <div className="w-full h-1.5 bg-[#DCE6EE] rounded-full overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#0F2544] progress-fill"
+                            style={{
+                              transform: `scaleX(${Math.max(0, Math.min(1, entry.value / 100))})`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

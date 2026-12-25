@@ -22,6 +22,12 @@ import type {
   RaportWeights,
 } from './types';
 import {
+  getKpiMonthsForPeriod,
+  getSortedKpiMonthlyEntries,
+  isValidKpiMonthKey,
+  parseKpiMonthHeader,
+} from './termRaport';
+import {
   getPeriodQuestionItems,
   getResponseAnswer,
   getResponseScaleMean,
@@ -151,8 +157,8 @@ export function computeKpiMonthlyAverage(
   if (!monthly) return { average: null, count: 0 };
   let sum = 0;
   let count = 0;
-  for (const m of KPI_MONTHS) {
-    const val = monthly[m.key];
+  for (const [key, val] of Object.entries(monthly)) {
+    if (!isValidKpiMonthKey(key)) continue;
     if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 100) {
       sum += val;
       count += 1;
@@ -160,6 +166,17 @@ export function computeKpiMonthlyAverage(
   }
   if (count === 0) return { average: null, count: 0 };
   return { average: truncate2(sum / count), count };
+}
+
+function cleanKpiMonthlySnapshot(
+  monthly?: Record<string, number | null | undefined>
+): Record<string, number | null> {
+  const out: Record<string, number | null> = {};
+  if (!monthly) return out;
+  for (const entry of getSortedKpiMonthlyEntries(monthly)) {
+    out[entry.key] = truncate2(entry.value);
+  }
+  return out;
 }
 
 export function formatRaportScore(val: number | null | undefined): string {
@@ -320,6 +337,9 @@ export function hasUnpublishedRaportChanges(
     return na === nb;
   };
   if (!sameScore(computed.kpiScore, published.kpiScore)) return true;
+  const compMonthly = JSON.stringify(cleanKpiMonthlySnapshot(computed.kpiMonthly));
+  const pubMonthly = JSON.stringify(cleanKpiMonthlySnapshot(published.kpiMonthly));
+  if (compMonthly !== pubMonthly) return true;
   if ((computed.kpiNote ?? '') !== (published.superiorNote ?? '')) return true;
   if (!sameScore(computed.attendanceRaw, published.attendanceRaw)) return true;
   if (!sameScore(computed.activenessRaw, published.activenessRaw)) return true;
@@ -376,8 +396,9 @@ export function computeRaportForMember(params: {
   const scaleItems = questionItems.filter((q) => q.type === 'scale');
   const textItems = questionItems.filter((q) => q.type === 'text');
 
-  // 1. KPI Individu (average of filled monthly KPIs if available, else legacy single kpiScore)
-  const monthlyAvg = computeKpiMonthlyAverage(input?.kpiMonthly);
+  // 1. KPI Individu (average of filled monthly KPIs if available, else direct/legacy kpiScore)
+  const kpiMonthlyClean = cleanKpiMonthlySnapshot(input?.kpiMonthly);
+  const monthlyAvg = computeKpiMonthlyAverage(kpiMonthlyClean);
   const kpiScore =
     monthlyAvg.average !== null
       ? monthlyAvg.average
@@ -521,6 +542,7 @@ export function computeRaportForMember(params: {
   return {
     member,
     kpiScore,
+    kpiMonthly: kpiMonthlyClean,
     kpiNote,
     attendanceRaw,
     activenessRaw,
@@ -584,6 +606,7 @@ export function buildPublishedSnapshot(params: {
     otpHash: existing?.otpHash ?? '',
     otpExpiresAt: existing?.otpExpiresAt ?? 0,
     kpiScore: computed.kpiScore,
+    kpiMonthly: cleanKpiMonthlySnapshot(computed.kpiMonthly),
     attendanceRaw: computed.attendanceRaw,
     activenessRaw: computed.activenessRaw,
     attendanceComponent: computed.attendanceComponent,
@@ -643,27 +666,37 @@ function parseNumericScore(raw: string): { value: number | null; error?: string 
 
 export function parseAndValidateKpiCsv(
   rawText: string,
-  members: AdminMember[]
+  members: AdminMember[],
+  periodName = ''
 ): { headerError?: string; rows: ParsedKpiCsvRow[]; errorCount: number; warningCount: number } {
   const { headers, rows } = parseCsvMatrix(rawText);
-  const idxKode = headers.indexOf('kode');
-  const idxNama = headers.indexOf('nama');
-  const idxNilai = headers.indexOf('nilai_kpi');
-  const idxCatatan = headers.indexOf('catatan_atasan');
+  const normalizedHeaders = headers.map((h) => h.toLowerCase().trim().replace(/[\s\-/]+/g, '_'));
+  const idxKode = normalizedHeaders.indexOf('kode');
+  const idxNama = normalizedHeaders.indexOf('nama');
+  const idxNilai = normalizedHeaders.findIndex((h) =>
+    ['rata_rata_kpi', 'rata_kpi', 'kpi_rata_rata', 'nilai_kpi', 'skor_kpi', 'kpi_akhir', 'kpi'].includes(h)
+  );
+  const idxCatatan = normalizedHeaders.findIndex((h) =>
+    ['catatan_atasan', 'catatan', 'catatan_kpi'].includes(h)
+  );
 
-  // Detect any optional monthly KPI columns (Januari–Desember)
-  const monthCols: Array<{ key: KpiMonthKey; short: string; idx: number }> = [];
-  for (const m of KPI_MONTHS) {
-    const foundIdx = headers.findIndex((h) => (m.aliases as readonly string[]).includes(h));
-    if (foundIdx !== -1) {
-      monthCols.push({ key: m.key, short: m.short, idx: foundIdx });
+  // Detect any optional year-month or legacy monthly KPI columns
+  const periodMonths = getKpiMonthsForPeriod(periodName);
+  const monthCols: Array<{ key: string; short: string; label: string; idx: number }> = [];
+  const seenMonthKeys = new Set<string>();
+  headers.forEach((rawH, idx) => {
+    if (idx === idxKode || idx === idxNama || idx === idxNilai || idx === idxCatatan) return;
+    const parsed = parseKpiMonthHeader(rawH, periodMonths);
+    if (parsed && !seenMonthKeys.has(parsed.key)) {
+      seenMonthKeys.add(parsed.key);
+      monthCols.push({ key: parsed.key, short: parsed.short, label: parsed.label, idx });
     }
-  }
+  });
 
   if (idxKode === -1 || idxNama === -1 || (idxNilai === -1 && monthCols.length === 0)) {
     return {
       headerError:
-        'Header CSV tidak sesuai. Pastikan memuat kolom: kode, nama, minimal satu kolom bulan (kpi_januari..kpi_desember) atau nilai_kpi, serta catatan_atasan.',
+        'Header CSV tidak sesuai. Pastikan memuat kolom: kode, nama, kolom bulan (mis. kpi_okt_2026) dan/atau rata_rata_kpi (atau nilai_kpi), serta catatan_atasan.',
       rows: [],
       errorCount: 1,
       warningCount: 0,
@@ -700,44 +733,51 @@ export function parseAndValidateKpiCsv(
       errors.push(`Nama tidak cocok (di sistem: "${matched.name}").`);
     }
 
-    let monthlyValues: Record<string, number | null> | undefined;
-    let filledMonthLabels: string[] = [];
+    let monthlyValues: Record<string, number | null> = {};
+    const filledMonthLabels: string[] = [];
     let finalScore: number | null = null;
     let displayRaw = nilaiRaw;
 
     if (monthCols.length > 0) {
-      monthlyValues = {};
       for (const mc of monthCols) {
         const cellRaw = (cols[mc.idx] ?? '').trim();
-        if (!cellRaw) {
-          monthlyValues[mc.key] = null;
-          continue;
-        }
+        if (!cellRaw) continue;
         const mRes = parseNumericScore(cellRaw);
         if (mRes.error) {
           errors.push(`KPI ${mc.short}: ${mRes.error}`);
-          monthlyValues[mc.key] = null;
-        } else {
+        } else if (mRes.value !== null) {
           monthlyValues[mc.key] = mRes.value;
-          if (mRes.value !== null) {
-            filledMonthLabels.push(mc.short);
-          }
+          filledMonthLabels.push(mc.short);
         }
       }
       const avgRes = computeKpiMonthlyAverage(monthlyValues);
       if (avgRes.count > 0) {
         finalScore = avgRes.average;
         displayRaw = avgRes.average !== null ? formatRaportScore(avgRes.average) : '';
+        if (nilaiRaw) {
+          const directRes = parseNumericScore(nilaiRaw);
+          if (
+            !directRes.error &&
+            directRes.value !== null &&
+            finalScore !== null &&
+            Math.abs(directRes.value - finalScore) > 0.05
+          ) {
+            warnings.push(
+              `Rata-rata bulan (${formatRaportScore(finalScore)}) berbeda dari kolom rata_rata_kpi (${formatRaportScore(directRes.value)}); nilai dihitung dari rincian bulan.`
+            );
+          }
+        }
       } else if (nilaiRaw) {
-        const legacyRes = parseNumericScore(nilaiRaw);
-        if (legacyRes.error) {
-          errors.push(`KPI: ${legacyRes.error}`);
+        monthlyValues = {};
+        const directRes = parseNumericScore(nilaiRaw);
+        if (directRes.error) {
+          errors.push(`Rata-rata KPI: ${directRes.error}`);
         } else {
-          finalScore = legacyRes.value;
-          displayRaw = legacyRes.value !== null ? formatRaportScore(legacyRes.value) : '';
+          finalScore = directRes.value;
+          displayRaw = directRes.value !== null ? formatRaportScore(directRes.value) : '';
         }
       } else {
-        warnings.push('Semua bulan KPI kosong (akan ditandai belum lengkap).');
+        warnings.push('Belum ada nilai KPI bulanan maupun rata-rata (akan ditandai belum lengkap).');
       }
     } else {
       const scoreRes = parseNumericScore(nilaiRaw);

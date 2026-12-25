@@ -25,6 +25,7 @@ import {
   getSnapshotAttachments,
   sanitizePdfFilename,
 } from './raportUtils';
+import { getSortedKpiMonthlyEntries } from './termRaport';
 import type { PeerItemAverage, PublishedRaport } from './types';
 
 // Reference editorial palette
@@ -567,6 +568,31 @@ function createStyles(fontFamily: string) {
       fontSize: 11,
       color: INK_SOFT,
       lineHeight: 1.44,
+    },
+    kpiMonthGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 7,
+      marginTop: 8,
+    },
+    kpiMonthChip: {
+      paddingVertical: 6,
+      paddingHorizontal: 10,
+      borderRadius: 6,
+      backgroundColor: WHITE_TRANSLUCENT,
+      borderWidth: 0.7,
+      borderColor: RULE,
+      minWidth: 74,
+    },
+    kpiMonthLabel: {
+      fontSize: 9,
+      color: INK_MUTED,
+      marginBottom: 2,
+    },
+    kpiMonthValue: {
+      fontSize: 11.5,
+      fontWeight: 700,
+      color: NAVY,
     },
     twoColInfoRow: {
       flexDirection: 'row',
@@ -1283,6 +1309,8 @@ function RaportPdfDocument({
 
   const sortedThresholds = [...(snapshot.gradeThresholds ?? [])].sort((a, b) => b.min - a.min);
 
+  const monthlyKpiEntries = getSortedKpiMonthlyEntries(snapshot.kpiMonthly);
+
   const componentRows = [
     {
       key: 'kpi',
@@ -1292,7 +1320,9 @@ function RaportPdfDocument({
       weight: snapshot.normalizedWeights.kpi,
       explain:
         snapshot.kpiScore !== null
-          ? 'Capaian target kerja dan tanggung jawab utama berdasarkan penilaian atasan.'
+          ? monthlyKpiEntries.length > 0
+            ? `Rata-rata capaian KPI dari ${monthlyKpiEntries.length} bulan yang dinilai oleh atasan.`
+            : 'Capaian target kerja dan tanggung jawab utama berdasarkan penilaian atasan.'
           : 'Data KPI belum tersedia pada periode ini sehingga tidak dihitung sebagai 0.',
       icon: 'target' as const,
     },
@@ -1570,6 +1600,16 @@ function RaportPdfDocument({
                 <View style={[styles.pillBarFillLarge, { width: `${pct}%` }]} />
               </View>
               <Text style={styles.compExplain}>{comp.explain}</Text>
+              {comp.key === 'kpi' && monthlyKpiEntries.length > 0 ? (
+                <View style={styles.kpiMonthGrid}>
+                  {monthlyKpiEntries.map((entry) => (
+                    <View key={entry.key} style={styles.kpiMonthChip}>
+                      <Text style={styles.kpiMonthLabel}>{entry.short}</Text>
+                      <Text style={styles.kpiMonthValue}>{formatRaportScore(entry.value)}</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
             </View>
           );
         })}
