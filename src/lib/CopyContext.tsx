@@ -8,14 +8,14 @@ import {
   type ReactNode,
 } from 'react';
 import { DEFAULT_COPY_MAP } from './copyDefaults';
-import { fetchSiteCopy } from './copyService';
+import { fetchSiteCopy, readCachedSiteCopy } from './copyService';
 
 interface CopyContextValue {
   copy: Record<string, string>;
   loaded: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
   setCopyLocal: (next: Record<string, string>) => void;
-  refreshCopy: () => Promise<void>;
+  refreshCopy: (force?: boolean) => Promise<void>;
 }
 
 const CopyContext = createContext<CopyContextValue>({
@@ -27,17 +27,19 @@ const CopyContext = createContext<CopyContextValue>({
 });
 
 export function CopyProvider({ children }: { children: ReactNode }) {
-  const [copy, setCopy] = useState<Record<string, string>>(DEFAULT_COPY_MAP);
-  const [loaded, setLoaded] = useState(false);
+  const [copy, setCopy] = useState<Record<string, string>>(
+    () => readCachedSiteCopy() ?? DEFAULT_COPY_MAP
+  );
+  const [loaded, setLoaded] = useState(() => readCachedSiteCopy() !== null);
 
-  const refreshCopy = useCallback(async () => {
-    const next = await fetchSiteCopy();
+  const refreshCopy = useCallback(async (force = false) => {
+    const next = await fetchSiteCopy(force);
     setCopy(next);
     setLoaded(true);
   }, []);
 
   useEffect(() => {
-    refreshCopy();
+    void refreshCopy(false);
   }, [refreshCopy]);
 
   const t = useCallback(

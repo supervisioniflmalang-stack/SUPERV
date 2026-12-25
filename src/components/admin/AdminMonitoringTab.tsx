@@ -1,7 +1,20 @@
-import { CheckCircle2, Clock, Copy, Search } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import type { AdminDashboardData } from '../../lib/types';
-import { buildReminderMessage, formatPercent } from '../../lib/utils';
+import { CheckCircle2, Clock, Mail, RefreshCw, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  clearCachedGmailToken,
+  connectGmailWithPopup,
+  formatReadableError,
+  getCachedGmailToken,
+} from '../../lib/firebase';
+import {
+  GmailAuthExpiredError,
+  isValidRecipientEmail,
+  MAX_EMAILS_PER_RUN,
+  sendReminderViaGmail,
+} from '../../lib/gmailService';
+import type { AdminDashboardData, AdminMember } from '../../lib/types';
+import { formatPercent } from '../../lib/utils';
+import { ConfirmModal } from '../ConfirmModal';
 
 interface AdminMonitoringTabProps {
   data: AdminDashboardData;
@@ -10,10 +23,49 @@ interface AdminMonitoringTabProps {
 
 type FilterMode = 'all' | 'pending' | 'done';
 
+const ADMIN_REMIND_KEY_PREFIX = 'ifl_admin_reminded_v1_';
+const ADMIN_REMIND_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function readAdminReminderMap(periodId: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(`${ADMIN_REMIND_KEY_PREFIX}${periodId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveAdminReminderMap(periodId: string, map: Record<string, number>): void {
+  try {
+    localStorage.setItem(`${ADMIN_REMIND_KEY_PREFIX}${periodId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) {
   const { period, members, assignments, responses } = data;
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [remindedMap, setRemindedMap] = useState<Record<string, number>>(() =>
+    readAdminReminderMap(period.id)
+  );
+  const [connectingGmail, setConnectingGmail] = useState(false);
+  const [sendingId, setSendingId] = useState<string | null>(null);
+  const [bulkSending, setBulkSending] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
+  const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
+
+  useEffect(() => {
+    setRemindedMap(readAdminReminderMap(period.id));
+  }, [period.id]);
 
   const submittedIds = useMemo(() => new Set(responses.map((r) => r.assignmentId)), [responses]);
 
@@ -29,6 +81,7 @@ export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) 
         total: number;
         done: number;
         pendingNames: string[];
+        member: AdminMember;
       }
     >();
 
@@ -42,6 +95,7 @@ export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) 
         total: 0,
         done: 0,
         pendingNames: [],
+        member: m,
       });
     }
 
@@ -88,25 +142,165 @@ export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) 
     });
   }, [evaluatorRows, filter, search]);
 
-  const copyText = async (text: string, successMessage: string) => {
+  const isOnCooldown = (evaluatorId: string): boolean => {
+    const last = remindedMap[evaluatorId];
+    return typeof last === 'number' && Date.now() - last < ADMIN_REMIND_COOLDOWN_MS;
+  };
+
+  const markReminded = (evaluatorId: string) => {
+    setRemindedMap((prev) => {
+      const next = { ...prev, [evaluatorId]: Date.now() };
+      saveAdminReminderMap(period.id, next);
+      return next;
+    });
+  };
+
+  const eligibleUnfinishedRows = useMemo(
+    () =>
+      unfinishedRows.filter(
+        (r) => isValidRecipientEmail(r.member.email) && !isOnCooldown(r.id)
+      ),
+    [unfinishedRows, remindedMap]
+  );
+
+  const missingEmailUnfinishedCount = useMemo(
+    () => unfinishedRows.filter((r) => !isValidRecipientEmail(r.member.email)).length,
+    [unfinishedRows]
+  );
+
+  const cooldownUnfinishedCount = useMemo(
+    () =>
+      unfinishedRows.filter(
+        (r) => isValidRecipientEmail(r.member.email) && isOnCooldown(r.id)
+      ).length,
+    [unfinishedRows, remindedMap]
+  );
+
+  const ensureGmailToken = async (): Promise<string | null> => {
+    const cached = getCachedGmailToken();
+    if (cached) return cached;
+    setConnectingGmail(true);
     try {
-      await navigator.clipboard.writeText(text);
-      onNotify('success', successMessage);
-    } catch {
-      onNotify('error', 'Gagal menyalin teks. Coba ulangi atau salin manual.');
+      const token = await connectGmailWithPopup();
+      return token;
+    } catch (err) {
+      onNotify('error', formatReadableError(err));
+      return null;
+    } finally {
+      setConnectingGmail(false);
     }
   };
 
-  const handleCopyAllUnfinished = () => {
+  const handleSendSingleReminder = async (row: (typeof evaluatorRows)[number]) => {
+    if (!isValidRecipientEmail(row.member.email)) {
+      onNotify('error', `Email untuk ${row.name} belum tersedia atau tidak valid.`);
+      return;
+    }
+    if (isOnCooldown(row.id)) {
+      onNotify('error', `${row.name} sudah diingatkan dalam 24 jam terakhir.`);
+      return;
+    }
+    if (sendingId || bulkSending || connectingGmail) return;
+
+    const token = await ensureGmailToken();
+    if (!token) return;
+
+    const remaining = row.total - row.done;
+    setSendingId(row.id);
+    try {
+      await sendReminderViaGmail({
+        accessToken: token,
+        member: row.member,
+        periodName: period.name,
+        deadline: period.deadline,
+        remaining,
+        total: row.total,
+        appUrl: window.location.origin,
+      });
+      markReminded(row.id);
+      onNotify('success', `Pengingat email terkirim ke ${row.name}.`);
+    } catch (err) {
+      if (err instanceof GmailAuthExpiredError) {
+        clearCachedGmailToken();
+      }
+      onNotify('error', `Gagal mengirim ke ${row.name}: ${formatReadableError(err)}`);
+    } finally {
+      setSendingId(null);
+    }
+  };
+
+  const handleOpenBulkConfirm = () => {
     if (unfinishedRows.length === 0) {
       onNotify('success', 'Semua penilai sudah selesai mengisi.');
       return;
     }
-    const lines = unfinishedRows.map(
-      (r, i) => `${i + 1}. ${r.name} (${r.department || '-'}) — ${r.done}/${r.total} selesai`
-    );
-    const header = `Daftar Penilai Belum Selesai · Peer Assessment IFL (${period.name})\nTotal belum selesai: ${unfinishedRows.length} orang\n\n`;
-    copyText(header + lines.join('\n'), `Daftar ${unfinishedRows.length} penilai belum selesai berhasil disalin.`);
+    if (eligibleUnfinishedRows.length === 0) {
+      onNotify(
+        'error',
+        missingEmailUnfinishedCount === unfinishedRows.length
+          ? 'Tidak ada email valid pada penilai yang belum selesai.'
+          : 'Semua penilai yang memiliki email sudah diingatkan dalam 24 jam terakhir.'
+      );
+      return;
+    }
+    setConfirmBulkOpen(true);
+  };
+
+  const handleConfirmBulkSend = async () => {
+    const targets = eligibleUnfinishedRows.slice(0, MAX_EMAILS_PER_RUN);
+    if (targets.length === 0) {
+      setConfirmBulkOpen(false);
+      return;
+    }
+
+    const token = await ensureGmailToken();
+    if (!token) {
+      setConfirmBulkOpen(false);
+      return;
+    }
+
+    setConfirmBulkOpen(false);
+    setBulkSending(true);
+    let sent = 0;
+    let failed = 0;
+    let authExpired = false;
+
+    for (let i = 0; i < targets.length; i++) {
+      const row = targets[i];
+      setBulkProgress(`Mengirim ${i + 1}/${targets.length}...`);
+      try {
+        await sendReminderViaGmail({
+          accessToken: token,
+          member: row.member,
+          periodName: period.name,
+          deadline: period.deadline,
+          remaining: row.total - row.done,
+          total: row.total,
+          appUrl: window.location.origin,
+        });
+        markReminded(row.id);
+        sent += 1;
+      } catch (err) {
+        if (err instanceof GmailAuthExpiredError) {
+          clearCachedGmailToken();
+          authExpired = true;
+          onNotify('error', err.message);
+          break;
+        }
+        failed += 1;
+      }
+    }
+
+    setBulkSending(false);
+    setBulkProgress(null);
+
+    if (!authExpired) {
+      const skipped = eligibleUnfinishedRows.length - targets.length;
+      const parts = [`${sent} pengingat terkirim`];
+      if (failed > 0) parts.push(`${failed} gagal`);
+      if (skipped > 0) parts.push(`${skipped} menunggu batch berikutnya`);
+      onNotify(failed > 0 && sent === 0 ? 'error' : 'success', parts.join(', ') + '.');
+    }
   };
 
   const tabs: Array<{ key: FilterMode; label: string }> = [
@@ -129,11 +323,22 @@ export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) 
 
         <button
           type="button"
-          onClick={handleCopyAllUnfinished}
-          className="ios-btn ios-btn-navy w-full lg:w-auto shrink-0"
+          onClick={handleOpenBulkConfirm}
+          disabled={bulkSending || connectingGmail || unfinishedRows.length === 0}
+          className="ios-btn ios-btn-navy w-full lg:w-auto shrink-0 disabled:opacity-55 disabled:cursor-not-allowed"
         >
-          <Copy className="w-5 h-5" />
-          <span>Salin Belum Selesai</span>
+          {bulkSending || connectingGmail ? (
+            <RefreshCw className="w-5 h-5 animate-spin" />
+          ) : (
+            <Mail className="w-5 h-5" />
+          )}
+          <span>
+            {connectingGmail
+              ? 'Menghubungkan Gmail...'
+              : bulkProgress
+                ? bulkProgress
+                : `Ingatkan Semua (${eligibleUnfinishedRows.length})`}
+          </span>
         </button>
       </div>
 
@@ -236,27 +441,51 @@ export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) 
                     </div>
                   </div>
 
-                  {!isDone && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText(
-                          buildReminderMessage(
-                            row.name,
-                            remaining,
-                            row.total,
-                            period.deadline,
-                            period.name
-                          ),
-                          `Pesan pengingat untuk ${row.name} berhasil disalin.`
-                        )
-                      }
-                      className="ios-btn ios-btn-secondary w-full text-[15px]"
-                    >
-                      <Copy className="w-4 h-4" />
-                      <span>Salin Pesan Pengingat</span>
-                    </button>
-                  )}
+                  {!isDone && (() => {
+                    const hasValidEmail = isValidRecipientEmail(row.member.email);
+                    const onCooldown = isOnCooldown(row.id);
+                    const isSending = sendingId === row.id;
+                    if (!hasValidEmail) {
+                      return (
+                        <button
+                          type="button"
+                          disabled
+                          className="ios-btn ios-btn-secondary w-full text-[15px] opacity-60 cursor-not-allowed"
+                        >
+                          <Mail className="w-4 h-4" />
+                          <span>Email belum ada</span>
+                        </button>
+                      );
+                    }
+                    if (onCooldown) {
+                      return (
+                        <button
+                          type="button"
+                          disabled
+                          className="ios-btn ios-btn-secondary w-full text-[15px] opacity-70 cursor-not-allowed"
+                        >
+                          <CheckCircle2 className="w-4 h-4 text-[#0B6B63]" />
+                          <span>Sudah diingatkan (24 jam)</span>
+                        </button>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => handleSendSingleReminder(row)}
+                        disabled={Boolean(sendingId) || bulkSending || connectingGmail}
+                        title={`Kirim email ke ${row.member.email}`}
+                        className="ios-btn ios-btn-secondary w-full text-[15px] disabled:opacity-60"
+                      >
+                        {isSending ? (
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Mail className="w-4 h-4" />
+                        )}
+                        <span>{isSending ? 'Mengirim...' : 'Ingatkan via Email'}</span>
+                      </button>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -303,27 +532,51 @@ export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) 
                           )}
                         </td>
                         <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                          {!isDone ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                copyText(
-                                  buildReminderMessage(
-                                    row.name,
-                                    remaining,
-                                    row.total,
-                                    period.deadline,
-                                    period.name
-                                  ),
-                                  `Pesan pengingat untuk ${row.name} berhasil disalin.`
-                                )
-                              }
-                              className="ios-btn ios-btn-secondary min-h-[40px] px-4 text-[14px]"
-                            >
-                              <Copy className="w-4 h-4" />
-                              <span>Salin Teks</span>
-                            </button>
-                          ) : (
+                          {!isDone ? (() => {
+                            const hasValidEmail = isValidRecipientEmail(row.member.email);
+                            const onCooldown = isOnCooldown(row.id);
+                            const isSending = sendingId === row.id;
+                            if (!hasValidEmail) {
+                              return (
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="ios-btn ios-btn-secondary min-h-[40px] px-4 text-[14px] opacity-60 cursor-not-allowed"
+                                >
+                                  <Mail className="w-4 h-4" />
+                                  <span>Email belum ada</span>
+                                </button>
+                              );
+                            }
+                            if (onCooldown) {
+                              return (
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="ios-btn ios-btn-secondary min-h-[40px] px-4 text-[14px] opacity-70 cursor-not-allowed"
+                                >
+                                  <CheckCircle2 className="w-4 h-4 text-[#0B6B63]" />
+                                  <span>Sudah diingatkan (24 jam)</span>
+                                </button>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleSendSingleReminder(row)}
+                                disabled={Boolean(sendingId) || bulkSending || connectingGmail}
+                                title={`Kirim email ke ${row.member.email}`}
+                                className="ios-btn ios-btn-secondary min-h-[40px] px-4 text-[14px] disabled:opacity-60"
+                              >
+                                {isSending ? (
+                                  <RefreshCw className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Mail className="w-4 h-4" />
+                                )}
+                                <span>{isSending ? 'Mengirim...' : 'Ingatkan via Email'}</span>
+                              </button>
+                            );
+                          })() : (
                             <span className="text-[14px] text-[#6B7C93]">—</span>
                           )}
                         </td>
@@ -336,6 +589,30 @@ export function AdminMonitoringTab({ data, onNotify }: AdminMonitoringTabProps) 
           </div>
         </>
       )}
+
+      <ConfirmModal
+        open={confirmBulkOpen}
+        title="Kirim Pengingat via Email"
+        description={(() => {
+          const batchCount = Math.min(eligibleUnfinishedRows.length, MAX_EMAILS_PER_RUN);
+          const extras: string[] = [];
+          if (eligibleUnfinishedRows.length > MAX_EMAILS_PER_RUN) {
+            extras.push(`dibatasi maksimal ${MAX_EMAILS_PER_RUN} email per pengiriman`);
+          }
+          if (missingEmailUnfinishedCount > 0) {
+            extras.push(`${missingEmailUnfinishedCount} belum punya email`);
+          }
+          if (cooldownUnfinishedCount > 0) {
+            extras.push(`${cooldownUnfinishedCount} sudah diingatkan 24 jam terakhir`);
+          }
+          const suffix = extras.length > 0 ? ` (${extras.join(', ')}).` : '.';
+          return `Kirim email pengingat ke ${batchCount} penilai yang belum selesai${suffix}`;
+        })()}
+        confirmLabel={`Kirim ${Math.min(eligibleUnfinishedRows.length, MAX_EMAILS_PER_RUN)} Email`}
+        loading={bulkSending || connectingGmail}
+        onConfirm={handleConfirmBulkSend}
+        onCancel={() => setConfirmBulkOpen(false)}
+      />
     </div>
   );
 }

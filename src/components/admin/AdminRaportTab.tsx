@@ -18,7 +18,6 @@ import {
   Trash2,
   Unlock,
   Upload,
-  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useAppearance } from '../../lib/AppearanceContext';
@@ -26,6 +25,7 @@ import { buildAppearancePdfOptions } from '../../lib/appearanceService';
 import { useBranding } from '../../lib/BrandingContext';
 import { useCopy } from '../../lib/CopyContext';
 import { getPdfCopySubset } from '../../lib/copyDefaults';
+import { Modal } from '../Modal';
 import { ContentCardSkeleton } from '../Skeleton';
 import {
   clearCachedGmailToken,
@@ -118,7 +118,32 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
   const [editIndividualAttachments, setEditIndividualAttachments] = useState<RaportAttachment[]>([]);
   const [editManualUnlocked, setEditManualUnlocked] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [editInitialSnapshot, setEditInitialSnapshot] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const editFormDirty = useMemo(() => {
+    if (!editMemberId) return false;
+    const current = JSON.stringify({
+      kpi: editKpi,
+      note: editKpiNote,
+      att: editAttendance,
+      act: editActiveness,
+      peer: editPeerOverride,
+      atts: editIndividualAttachments,
+      unlock: editManualUnlocked,
+    });
+    return current !== editInitialSnapshot;
+  }, [
+    editMemberId,
+    editKpi,
+    editKpiNote,
+    editAttendance,
+    editActiveness,
+    editPeerOverride,
+    editIndividualAttachments,
+    editManualUnlocked,
+    editInitialSnapshot,
+  ]);
 
   // CSV imports
   const [kpiPreview, setKpiPreview] = useState<{
@@ -248,31 +273,37 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
   // --- Single member edit modal ---
   const openEditModal = (c: ComputedRaport) => {
     const inp = inputs[c.member.id];
-    setEditError(null);
-    setEditMemberId(c.member.id);
-    setEditKpi(inp?.kpiScore !== null && inp?.kpiScore !== undefined ? String(inp.kpiScore) : '');
-    setEditKpiNote(inp?.kpiNote ?? '');
-    setEditAttendance(
+    const kpi = inp?.kpiScore !== null && inp?.kpiScore !== undefined ? String(inp.kpiScore) : '';
+    const note = inp?.kpiNote ?? '';
+    const att =
       inp?.attendanceScore !== null && inp?.attendanceScore !== undefined
         ? String(inp.attendanceScore)
-        : ''
-    );
-    setEditActiveness(
+        : '';
+    const act =
       inp?.activenessScore !== null && inp?.activenessScore !== undefined
         ? String(inp.activenessScore)
-        : ''
-    );
-    setEditPeerOverride(
+        : '';
+    const peer =
       inp?.peerOverrideScore !== null && inp?.peerOverrideScore !== undefined
         ? String(inp.peerOverrideScore)
-        : ''
+        : '';
+    const atts = Array.isArray(inp?.individualAttachments)
+      ? inp.individualAttachments.map((a) => ({ ...a }))
+      : [];
+    const unlock = Boolean(inp?.manualUnlocked);
+
+    setEditError(null);
+    setEditMemberId(c.member.id);
+    setEditKpi(kpi);
+    setEditKpiNote(note);
+    setEditAttendance(att);
+    setEditActiveness(act);
+    setEditPeerOverride(peer);
+    setEditIndividualAttachments(atts);
+    setEditManualUnlocked(unlock);
+    setEditInitialSnapshot(
+      JSON.stringify({ kpi, note, att, act, peer, atts, unlock })
     );
-    setEditIndividualAttachments(
-      Array.isArray(inp?.individualAttachments)
-        ? inp.individualAttachments.map((a) => ({ ...a }))
-        : []
-    );
-    setEditManualUnlocked(Boolean(inp?.manualUnlocked));
   };
 
   const parseOptional0100 = (raw: string, label: string): { val: number | null; err?: string } => {
@@ -1311,87 +1342,114 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
               </div>
             </div>
 
-            {kpiPreview && (
-              <div className="space-y-3 pt-2">
+            <Modal
+              open={Boolean(kpiPreview)}
+              onClose={() => setKpiPreview(null)}
+              title="Pratinjau Impor KPI Individu (CSV)"
+              subtitle={
+                kpiPreview && !kpiPreview.headerError
+                  ? `${kpiPreview.rows.filter((r) => r.errors.length === 0).length} valid · ${kpiPreview.errorCount} error · ${kpiPreview.warningCount} peringatan`
+                  : 'Periksa validasi berkas KPI sebelum menyimpan.'
+              }
+              size="4xl"
+              busy={savingKpiCsv}
+              footer={
+                kpiPreview && !kpiPreview.headerError ? (
+                  <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm font-semibold">
+                      <span className="text-[#0F766E]">
+                        {kpiPreview.rows.filter((r) => r.errors.length === 0).length} valid
+                      </span>
+                      {kpiPreview.errorCount > 0 && (
+                        <span className="text-[#B91C1C]">{kpiPreview.errorCount} error</span>
+                      )}
+                      {kpiPreview.warningCount > 0 && (
+                        <span className="text-[#B45309]">{kpiPreview.warningCount} peringatan</span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={savingKpiCsv}
+                        onClick={() => setKpiPreview(null)}
+                        className="min-h-[40px] px-4 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-sm font-medium text-[#334E68] cursor-pointer disabled:opacity-50"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          savingKpiCsv ||
+                          kpiPreview.rows.filter((r) => r.errors.length === 0).length === 0
+                        }
+                        onClick={handleSaveKpiCsv}
+                        className="min-h-[40px] px-5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingKpiCsv ? 'Menyimpan...' : 'Simpan Baris Valid'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setKpiPreview(null)}
+                      className="min-h-[40px] px-4 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-sm font-medium text-[#334E68] cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                )
+              }
+            >
+              <div className="space-y-3">
                 {kpiSaveError && (
-                  <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2" role="alert">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B] flex items-start gap-2" role="alert">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>Gagal menyimpan KPI: {kpiSaveError}</span>
                   </div>
                 )}
-                {kpiPreview.headerError ? (
-                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
+                {kpiPreview?.headerError ? (
+                  <div className="p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B] flex items-start gap-2.5">
+                    <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                     <span>{kpiPreview.headerError}</span>
                   </div>
-                ) : (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs">
-                      <div className="flex flex-wrap items-center gap-4 font-semibold">
-                        <span className="text-[#0F766E]">
-                          {kpiPreview.rows.filter((r) => r.errors.length === 0).length} valid
-                        </span>
-                        {kpiPreview.errorCount > 0 && (
-                          <span className="text-[#B91C1C]">{kpiPreview.errorCount} error</span>
-                        )}
-                        {kpiPreview.warningCount > 0 && (
-                          <span className="text-[#B45309]">{kpiPreview.warningCount} peringatan</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setKpiPreview(null)}
-                          className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] text-[#334E68] cursor-pointer"
-                        >
-                          Batal
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingKpiCsv}
-                          onClick={handleSaveKpiCsv}
-                          className="min-h-[34px] px-4 rounded-lg bg-[#0D9488] text-white font-semibold cursor-pointer disabled:opacity-50"
-                        >
-                          {savingKpiCsv ? 'Menyimpan...' : 'Simpan Baris Valid'}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="max-h-64 overflow-auto border border-[#DCE3EC] rounded-xl">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] sticky top-0">
-                          <tr>
-                            <th className="py-2 px-3">Baris</th>
-                            <th className="py-2 px-3">Kode</th>
-                            <th className="py-2 px-3">Nama</th>
-                            <th className="py-2 px-3 text-right">KPI</th>
-                            <th className="py-2 px-3">Validasi</th>
+                ) : kpiPreview ? (
+                  <div className="overflow-x-auto border border-[#DCE3EC] rounded-xl bg-white">
+                    <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                      <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] sticky top-0">
+                        <tr>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Baris</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Kode</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Nama</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68] text-right">KPI</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Validasi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EDF2F7]">
+                        {kpiPreview.rows.map((r) => (
+                          <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/60' : ''}>
+                            <td className="py-2.5 px-3 font-mono">{r.rowIndex}</td>
+                            <td className="py-2.5 px-3 font-mono font-semibold">{r.kode}</td>
+                            <td className="py-2.5 px-3">{r.nama}</td>
+                            <td className="py-2.5 px-3 text-right font-mono">{r.nilai_kpi || '—'}</td>
+                            <td className="py-2.5 px-3">
+                              {r.errors.length > 0 ? (
+                                <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
+                              ) : r.warnings.length > 0 ? (
+                                <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
+                              ) : (
+                                <span className="text-[#0F766E] font-medium">Siap</span>
+                              )}
+                            </td>
                           </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#EDF2F7]">
-                          {kpiPreview.rows.map((r) => (
-                            <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/60' : ''}>
-                              <td className="py-2 px-3 font-mono">{r.rowIndex}</td>
-                              <td className="py-2 px-3 font-mono font-semibold">{r.kode}</td>
-                              <td className="py-2 px-3">{r.nama}</td>
-                              <td className="py-2 px-3 text-right font-mono">{r.nilai_kpi || '—'}</td>
-                              <td className="py-2 px-3">
-                                {r.errors.length > 0 ? (
-                                  <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
-                                ) : r.warnings.length > 0 ? (
-                                  <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
-                                ) : (
-                                  <span className="text-[#0F766E] font-medium">Siap</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
               </div>
-            )}
+            </Modal>
           </section>
 
           {/* Kehadiran & Keaktifan CSV */}
@@ -1422,89 +1480,116 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
               </div>
             </div>
 
-            {attPreview && (
-              <div className="space-y-3 pt-2">
+            <Modal
+              open={Boolean(attPreview)}
+              onClose={() => setAttPreview(null)}
+              title="Pratinjau Impor Kehadiran & Keaktifan (CSV)"
+              subtitle={
+                attPreview && !attPreview.headerError
+                  ? `${attPreview.rows.filter((r) => r.errors.length === 0).length} valid · ${attPreview.errorCount} error · ${attPreview.warningCount} peringatan`
+                  : 'Periksa validasi berkas Kehadiran & Keaktifan sebelum menyimpan.'
+              }
+              size="4xl"
+              busy={savingAttCsv}
+              footer={
+                attPreview && !attPreview.headerError ? (
+                  <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm font-semibold">
+                      <span className="text-[#0F766E]">
+                        {attPreview.rows.filter((r) => r.errors.length === 0).length} valid
+                      </span>
+                      {attPreview.errorCount > 0 && (
+                        <span className="text-[#B91C1C]">{attPreview.errorCount} error</span>
+                      )}
+                      {attPreview.warningCount > 0 && (
+                        <span className="text-[#B45309]">{attPreview.warningCount} peringatan</span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={savingAttCsv}
+                        onClick={() => setAttPreview(null)}
+                        className="min-h-[40px] px-4 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-sm font-medium text-[#334E68] cursor-pointer disabled:opacity-50"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          savingAttCsv ||
+                          attPreview.rows.filter((r) => r.errors.length === 0).length === 0
+                        }
+                        onClick={handleSaveAttCsv}
+                        className="min-h-[40px] px-5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingAttCsv ? 'Menyimpan...' : 'Simpan Baris Valid'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setAttPreview(null)}
+                      className="min-h-[40px] px-4 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-sm font-medium text-[#334E68] cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                )
+              }
+            >
+              <div className="space-y-3">
                 {attSaveError && (
-                  <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2" role="alert">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B] flex items-start gap-2" role="alert">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>Gagal menyimpan Kehadiran &amp; Keaktifan: {attSaveError}</span>
                   </div>
                 )}
-                {attPreview.headerError ? (
-                  <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
+                {attPreview?.headerError ? (
+                  <div className="p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B] flex items-start gap-2.5">
+                    <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                     <span>{attPreview.headerError}</span>
                   </div>
-                ) : (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] text-xs">
-                      <div className="flex flex-wrap items-center gap-4 font-semibold">
-                        <span className="text-[#0F766E]">
-                          {attPreview.rows.filter((r) => r.errors.length === 0).length} valid
-                        </span>
-                        {attPreview.errorCount > 0 && (
-                          <span className="text-[#B91C1C]">{attPreview.errorCount} error</span>
-                        )}
-                        {attPreview.warningCount > 0 && (
-                          <span className="text-[#B45309]">{attPreview.warningCount} peringatan</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setAttPreview(null)}
-                          className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] text-[#334E68] cursor-pointer"
-                        >
-                          Batal
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingAttCsv}
-                          onClick={handleSaveAttCsv}
-                          className="min-h-[34px] px-4 rounded-lg bg-[#0D9488] text-white font-semibold cursor-pointer disabled:opacity-50"
-                        >
-                          {savingAttCsv ? 'Menyimpan...' : 'Simpan Baris Valid'}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="max-h-64 overflow-auto border border-[#DCE3EC] rounded-xl">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] sticky top-0">
-                          <tr>
-                            <th className="py-2 px-3">Baris</th>
-                            <th className="py-2 px-3">Kode</th>
-                            <th className="py-2 px-3">Nama</th>
-                            <th className="py-2 px-3 text-right">Hadir</th>
-                            <th className="py-2 px-3 text-right">Aktif</th>
-                            <th className="py-2 px-3">Validasi</th>
+                ) : attPreview ? (
+                  <div className="overflow-x-auto border border-[#DCE3EC] rounded-xl bg-white">
+                    <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                      <thead className="bg-[#F8FAFC] border-b border-[#DCE3EC] sticky top-0">
+                        <tr>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Baris</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Kode</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Nama</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68] text-right">Hadir</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68] text-right">Aktif</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Validasi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EDF2F7]">
+                        {attPreview.rows.map((r) => (
+                          <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/60' : ''}>
+                            <td className="py-2.5 px-3 font-mono">{r.rowIndex}</td>
+                            <td className="py-2.5 px-3 font-mono font-semibold">{r.kode}</td>
+                            <td className="py-2.5 px-3">{r.nama}</td>
+                            <td className="py-2.5 px-3 text-right font-mono">{r.nilai_kehadiran || '—'}</td>
+                            <td className="py-2.5 px-3 text-right font-mono">{r.nilai_keaktifan || '—'}</td>
+                            <td className="py-2.5 px-3">
+                              {r.errors.length > 0 ? (
+                                <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
+                              ) : r.warnings.length > 0 ? (
+                                <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
+                              ) : (
+                                <span className="text-[#0F766E] font-medium">Siap</span>
+                              )}
+                            </td>
                           </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#EDF2F7]">
-                          {attPreview.rows.map((r) => (
-                            <tr key={r.rowIndex} className={r.errors.length > 0 ? 'bg-[#FEF2F2]/60' : ''}>
-                              <td className="py-2 px-3 font-mono">{r.rowIndex}</td>
-                              <td className="py-2 px-3 font-mono font-semibold">{r.kode}</td>
-                              <td className="py-2 px-3">{r.nama}</td>
-                              <td className="py-2 px-3 text-right font-mono">{r.nilai_kehadiran || '—'}</td>
-                              <td className="py-2 px-3 text-right font-mono">{r.nilai_keaktifan || '—'}</td>
-                              <td className="py-2 px-3">
-                                {r.errors.length > 0 ? (
-                                  <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
-                                ) : r.warnings.length > 0 ? (
-                                  <span className="text-[#B45309]">{r.warnings.join(' ')}</span>
-                                ) : (
-                                  <span className="text-[#0F766E] font-medium">Siap</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
               </div>
-            )}
+            </Modal>
           </section>
         </div>
       )}
@@ -1873,91 +1958,138 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
       )}
 
       {/* === MODAL: EDIT SINGLE MEMBER VALUES === */}
-      {editMemberId && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#09182E]/45 animate-backdrop-fade"
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            noValidate
-            onSubmit={(e) => handleSaveSingleEdit(e, Boolean(publishedMap[editMemberId]))}
-            className="w-full max-w-2xl glass-modal animate-sheet-up rounded-t-[28px] sm:rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-[#0F2544]">
-                  Edit Nilai &amp; Lampiran Raport
-                </h3>
-                <p className="text-xs text-[#64748B]">
-                  {members.find((m) => m.id === editMemberId)?.name}
-                  {publishedMap[editMemberId] ? ` · Sudah Terbit (v${publishedMap[editMemberId].version})` : ' · Draf'}
-                </p>
-              </div>
+      <Modal
+        open={Boolean(editMemberId)}
+        onClose={() => {
+          setEditMemberId(null);
+          setEditError(null);
+        }}
+        title="Edit Nilai & Lampiran Raport"
+        subtitle={
+          editMemberId
+            ? `${members.find((m) => m.id === editMemberId)?.name ?? ''}${
+                publishedMap[editMemberId]
+                  ? ` · Sudah Terbit (v${publishedMap[editMemberId].version})`
+                  : ' · Draf'
+              }`
+            : undefined
+        }
+        size="2xl"
+        busy={savingEdit}
+        isDirty={editFormDirty}
+        footer={
+          editMemberId ? (
+            <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setEditMemberId(null)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5A708B] hover:bg-[#F4F7FA] cursor-pointer"
+                disabled={savingEdit}
+                onClick={() => {
+                  setEditMemberId(null);
+                  setEditError(null);
+                }}
+                className="ios-btn ios-btn-secondary w-full sm:w-auto min-h-[44px]"
               >
-                <X className="w-4 h-4" />
+                Batal
               </button>
+              {publishedMap[editMemberId] ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => handleSaveSingleEdit(null, false)}
+                    className="ios-btn ios-btn-secondary w-full sm:w-auto min-h-[44px]"
+                  >
+                    {savingEdit ? 'Menyimpan...' : 'Simpan Draf Saja'}
+                  </button>
+                  <button
+                    type="submit"
+                    form="edit-raport-form"
+                    disabled={savingEdit}
+                    className="ios-btn ios-btn-primary w-full sm:w-auto min-h-[44px]"
+                  >
+                    {savingEdit ? 'Memperbarui...' : 'Simpan & Perbarui Terbit'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="submit"
+                  form="edit-raport-form"
+                  disabled={savingEdit}
+                  className="ios-btn ios-btn-navy w-full sm:w-auto min-h-[44px]"
+                >
+                  {savingEdit ? 'Menyimpan...' : 'Simpan Nilai'}
+                </button>
+              )}
             </div>
-
+          ) : null
+        }
+      >
+        {editMemberId && (
+          <form
+            id="edit-raport-form"
+            noValidate
+            onSubmit={(e) => handleSaveSingleEdit(e, Boolean(publishedMap[editMemberId]))}
+            className="space-y-4"
+          >
             {/* Live score summary */}
             {liveEditPreview && (
-              <div className="p-3.5 rounded-xl bg-[#0F2544] text-white flex flex-wrap items-center justify-between gap-3">
-                <div>
+              <div className="p-4 rounded-xl bg-[#0F2544] text-white flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
                   <p className="text-[11px] uppercase tracking-wider text-[#5EEAD4] font-semibold">
                     Pratinjau Nilai Akhir
                   </p>
-                  <p className="text-xs text-white/75 mt-0.5 font-mono">{liveEditPreview.formulaText}</p>
+                  <p className="text-xs text-white/80 mt-0.5 font-mono break-words">
+                    {liveEditPreview.formulaText}
+                  </p>
                 </div>
                 <div className="text-right shrink-0">
                   <p className="text-2xl font-mono font-bold tabular-nums leading-none">
                     {formatRaportScore(liveEditPreview.finalScore)}
                   </p>
-                  <p className="text-[11px] font-semibold text-[#5EEAD4] mt-1">{liveEditPreview.grade}</p>
+                  <p className="text-[12px] font-semibold text-[#5EEAD4] mt-1">
+                    {liveEditPreview.grade}
+                  </p>
                 </div>
               </div>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-[#334E68] mb-1">KPI (0–100)</label>
+                <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">KPI (0–100)</label>
                 <input
                   type="text"
                   inputMode="decimal"
                   placeholder="Kosongkan jika kosong"
                   value={editKpi}
                   onChange={(e) => setEditKpi(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white font-mono text-[16px] text-[#0F2544]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#334E68] mb-1">Kehadiran (0–100)</label>
+                <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">Kehadiran (0–100)</label>
                 <input
                   type="text"
                   inputMode="decimal"
                   placeholder="0–100"
                   value={editAttendance}
                   onChange={(e) => setEditAttendance(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white font-mono text-[16px] text-[#0F2544]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#334E68] mb-1">Keaktifan (0–100)</label>
+                <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">Keaktifan (0–100)</label>
                 <input
                   type="text"
                   inputMode="decimal"
                   placeholder="0–100"
                   value={editActiveness}
                   onChange={(e) => setEditActiveness(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white font-mono text-[16px] text-[#0F2544]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#334E68] mb-1">
-                  Peer (0–100, opsional)
+                <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">
+                  Peer (opsional)
                 </label>
                 <input
                   type="text"
@@ -1969,13 +2101,13 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                   }
                   value={editPeerOverride}
                   onChange={(e) => setEditPeerOverride(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#CBD5E1] font-mono text-sm"
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white font-mono text-[16px] text-[#0F2544]"
                 />
                 {editPeerOverride.trim() && (
                   <button
                     type="button"
                     onClick={() => setEditPeerOverride('')}
-                    className="mt-1 text-[10px] font-semibold text-[#0D9488] hover:underline cursor-pointer"
+                    className="mt-1 text-[12px] font-semibold text-[#0B6B63] hover:underline cursor-pointer"
                   >
                     Kembalikan ke otomatis
                   </button>
@@ -1984,7 +2116,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#334E68] mb-1">
+              <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">
                 Catatan Atasan (ditampilkan apa adanya)
               </label>
               <textarea
@@ -1992,18 +2124,18 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                 value={editKpiNote}
                 onChange={(e) => setEditKpiNote(e.target.value)}
                 placeholder="Catatan KPI dari atasan..."
-                className="w-full rounded-xl border border-[#CBD5E1] p-3 text-sm leading-relaxed"
+                className="w-full rounded-xl border border-[#CBD5E1] bg-white p-3 text-[16px] text-[#0F2544] leading-relaxed"
               />
             </div>
 
             {/* Individual Attachments (Optional) */}
-            <div className="pt-3 border-t border-[#EDF2F7] space-y-2.5">
+            <div className="pt-3 border-t border-[#0F2544]/10 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-xs font-bold text-[#0F2544]">
+                  <h4 className="text-[14px] font-bold text-[#0F2544]">
                     Lampiran Khusus Individu (Opsional)
                   </h4>
-                  <p className="text-[11px] text-[#64748B]">
+                  <p className="text-[12px] text-[#334E68]">
                     Tampil di bagian akhir PDF milik anggota ini saja (mis. sertifikat, berkas KPI pribadi).
                   </p>
                 </div>
@@ -2021,20 +2153,20 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                       },
                     ])
                   }
-                  className="min-h-[32px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-semibold text-[#0F2544] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  className="min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[13px] font-semibold text-[#0F2544] inline-flex items-center gap-1 cursor-pointer shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-4 h-4" />
                   <span>Tambah</span>
                 </button>
               </div>
               {editIndividualAttachments.length === 0 ? (
-                <p className="text-[11px] text-[#64748B] italic">Tidak ada lampiran khusus individu.</p>
+                <p className="text-[13px] text-[#334E68] italic">Tidak ada lampiran khusus individu.</p>
               ) : (
                 <div className="space-y-2">
                   {editIndividualAttachments.map((att, idx) => (
                     <div
                       key={att.id}
-                      className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#DCE3EC] grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                      className="p-2.5 rounded-xl bg-white/80 border border-[#DCE3EC] grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
                     >
                       <input
                         value={att.title}
@@ -2044,7 +2176,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                           next[idx] = { ...att, title: e.target.value };
                           setEditIndividualAttachments(next);
                         }}
-                        className="sm:col-span-4 min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                        className="sm:col-span-4 min-h-[38px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-[14px]"
                       />
                       <input
                         type="url"
@@ -2055,7 +2187,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                           next[idx] = { ...att, url: e.target.value };
                           setEditIndividualAttachments(next);
                         }}
-                        className="sm:col-span-4 min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                        className="sm:col-span-4 min-h-[38px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-[14px]"
                       />
                       <input
                         value={att.description ?? ''}
@@ -2065,17 +2197,17 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                           next[idx] = { ...att, description: e.target.value };
                           setEditIndividualAttachments(next);
                         }}
-                        className="sm:col-span-3 min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs"
+                        className="sm:col-span-3 min-h-[38px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-[14px]"
                       />
                       <button
                         type="button"
                         onClick={() =>
                           setEditIndividualAttachments((prev) => prev.filter((_, i) => i !== idx))
                         }
-                        className="sm:col-span-1 h-8 rounded-lg border border-[#FECACA] bg-white text-[#B91C1C] flex items-center justify-center cursor-pointer"
+                        className="sm:col-span-1 h-9 rounded-lg border border-[#FECACA] bg-white text-[#B91C1C] flex items-center justify-center cursor-pointer"
                         aria-label="Hapus lampiran individu"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   ))}
@@ -2083,95 +2215,49 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
               )}
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs text-[#334E68] cursor-pointer">
+            <label className="inline-flex items-center gap-2.5 text-[14px] text-[#0F2544] cursor-pointer">
               <input
                 type="checkbox"
                 checked={editManualUnlocked}
                 onChange={(e) => setEditManualUnlocked(e.target.checked)}
+                className="w-4 h-4 accent-[#0D9488]"
               />
               <span>Izinkan anggota ini membuka raport tanpa OTP (buka manual)</span>
             </label>
 
             {editError && (
               <div
-                className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-medium text-[#991B1B] flex items-start gap-2"
+                className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[14px] font-medium text-[#991B1B] flex items-start gap-2"
                 role="alert"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{editError}</span>
               </div>
             )}
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#EDF2F7]">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditMemberId(null);
-                  setEditError(null);
-                }}
-                className="min-h-[40px] px-4 rounded-xl border border-[#CBD5E1] text-xs font-semibold text-[#334E68] cursor-pointer"
-              >
-                Batal
-              </button>
-              {publishedMap[editMemberId] ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={savingEdit}
-                    onClick={() => handleSaveSingleEdit(null, false)}
-                    className="min-h-[40px] px-4 rounded-xl border border-[#0F2544] bg-white hover:bg-[#F8FAFC] text-[#0F2544] text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {savingEdit ? 'Menyimpan...' : 'Simpan Draf Saja'}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingEdit}
-                    className="min-h-[40px] px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {savingEdit ? 'Memperbarui...' : 'Simpan & Perbarui Terbit'}
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#0F2544] hover:bg-[#17345D] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {savingEdit ? 'Menyimpan...' : 'Simpan Nilai'}
-                </button>
-              )}
-            </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* === MODAL: PDF PREVIEW === */}
-      {pdfPreviewUrl && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#09182E]/50 animate-backdrop-fade"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-4xl h-[92dvh] sm:h-[90vh] glass-modal animate-sheet-up rounded-t-[28px] sm:rounded-[28px] overflow-hidden flex flex-col">
-            <div className="px-5 py-3.5 border-b border-[#DCE3EC] flex items-center justify-between gap-3">
-              <h3 className="text-sm sm:text-base font-bold text-[#0F2544] truncate">
-                Pratinjau PDF · {pdfPreviewTitle}
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  URL.revokeObjectURL(pdfPreviewUrl);
-                  setPdfPreviewUrl(null);
-                }}
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-[#5A708B] hover:bg-[#F4F7FA] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <iframe title="Pratinjau Raport PDF" src={pdfPreviewUrl} className="flex-1 w-full bg-[#E2E8F0]" />
-          </div>
-        </div>
-      )}
+      <Modal
+        open={Boolean(pdfPreviewUrl)}
+        onClose={() => {
+          if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+          setPdfPreviewUrl(null);
+        }}
+        title={`Pratinjau PDF · ${pdfPreviewTitle}`}
+        size="4xl"
+        fullHeight
+        noBodyPadding
+      >
+        {pdfPreviewUrl && (
+          <iframe
+            title="Pratinjau Raport PDF"
+            src={pdfPreviewUrl}
+            className="w-full h-full min-h-[60dvh] bg-[#E2E8F0] block"
+          />
+        )}
+      </Modal>
 
       {/* Confirm single incomplete publish */}
       <ConfirmModal

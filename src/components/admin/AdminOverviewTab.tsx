@@ -12,6 +12,7 @@ interface AdminOverviewTabProps {
   onSeedSample: () => void;
   onGoToData: () => void;
   onRefresh: () => Promise<void>;
+  onPatchData?: (updater: (prev: AdminDashboardData) => AdminDashboardData) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -21,6 +22,7 @@ export function AdminOverviewTab({
   onSeedSample,
   onGoToData,
   onRefresh,
+  onPatchData,
   onNotify,
 }: AdminOverviewTabProps) {
   const { period, members, assignments, responses } = data;
@@ -66,9 +68,13 @@ export function AdminOverviewTab({
   const handleSaveDeadline = async (nextDeadline: string) => {
     setSavingDeadline(true);
     try {
-      await updatePeriodSettings(period.id, { deadline: nextDeadline });
+      const localPatch = await updatePeriodSettings(period.id, { deadline: nextDeadline });
       setEditingDeadline(false);
-      await onRefresh();
+      if (onPatchData) {
+        onPatchData((prev) => ({ ...prev, period: { ...prev.period, ...localPatch } }));
+      } else {
+        await onRefresh();
+      }
       onNotify(
         'success',
         nextDeadline ? `Tenggat diubah ke ${formatDeadlineId(nextDeadline)}.` : 'Tenggat dihapus.'
@@ -84,8 +90,12 @@ export function AdminOverviewTab({
     setTogglingOpen(true);
     try {
       const nextOpen = !period.isOpen;
-      await updatePeriodSettings(period.id, { isOpen: nextOpen });
-      await onRefresh();
+      const localPatch = await updatePeriodSettings(period.id, { isOpen: nextOpen });
+      if (onPatchData) {
+        onPatchData((prev) => ({ ...prev, period: { ...prev.period, ...localPatch } }));
+      } else {
+        await onRefresh();
+      }
       onNotify('success', nextOpen ? 'Periode dibuka kembali.' : 'Periode ditutup sementara.');
     } catch (err) {
       onNotify('error', formatReadableError(err));

@@ -14,6 +14,14 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  bumpGlobalVersion,
+  extractDocVersion,
+  fetchGlobalVersions,
+  makeVersionTag,
+  readVersionedCache,
+  writeVersionedCache,
+} from './localCache';
+import {
   DEFAULT_BRANDING,
   DEFAULT_RAPORT_CONFIG,
   hashRaportOtp,
@@ -61,32 +69,67 @@ async function commitBatched(ops: Array<(batch: WriteBatch) => void>): Promise<v
 }
 
 // ============================================================
-// GLOBAL BRANDING (LOGO IFL)
+// GLOBAL BRANDING (LOGO IFL) — VERSIONED LOCAL CACHE
 // ============================================================
 
-export async function getAppBranding(): Promise<AppBranding> {
+const BRANDING_CACHE_KEY = 'ifl_branding_v1';
+const LEGACY_BRANDING_TTL_MS = 10 * 60 * 1000;
+
+function normalizeBrandingData(data?: Partial<AppBranding> | null): AppBranding {
+  if (!data) return { ...DEFAULT_BRANDING };
+  const cfg = resolveLogoDisplayConfig(data);
+  return {
+    logoDataUrl: typeof data.logoDataUrl === 'string' ? data.logoDataUrl : '',
+    organizationName:
+      typeof data.organizationName === 'string' && data.organizationName.trim()
+        ? data.organizationName
+        : DEFAULT_BRANDING.organizationName,
+    logoShape: cfg.shape,
+    logoFit: cfg.fit,
+    logoPadding: cfg.padding,
+    logoBg: cfg.bg,
+    logoPdfSize: cfg.pdfSize,
+    logoPdfAlign: cfg.pdfAlign,
+    logoShowInPdfHeader: cfg.showInPdfHeader,
+    updatedAt: data.updatedAt,
+  };
+}
+
+export function readCachedAppBranding(): AppBranding | null {
+  const cached = readVersionedCache<AppBranding>(BRANDING_CACHE_KEY);
+  if (!cached) return null;
+  return normalizeBrandingData(cached.data);
+}
+
+export async function getAppBranding(force = false): Promise<AppBranding> {
+  const cached = readVersionedCache<AppBranding>(BRANDING_CACHE_KEY);
+  if (!force) {
+    const versions = await fetchGlobalVersions(false);
+    if (cached && versions?.branding && cached.version === versions.branding) {
+      return normalizeBrandingData(cached.data);
+    }
+    if (cached && !versions?.branding && Date.now() - cached.cachedAt < LEGACY_BRANDING_TTL_MS) {
+      return normalizeBrandingData(cached.data);
+    }
+  }
+
   try {
     const snap = await getDoc(doc(db, 'settings', 'branding'));
-    if (!snap.exists()) return { ...DEFAULT_BRANDING };
+    const versions = await fetchGlobalVersions(false);
+    if (!snap.exists()) {
+      const def = { ...DEFAULT_BRANDING };
+      writeVersionedCache(BRANDING_CACHE_KEY, def, versions?.branding || 'default');
+      return def;
+    }
     const data = snap.data() as Partial<AppBranding>;
-    const cfg = resolveLogoDisplayConfig(data);
-    return {
-      logoDataUrl: typeof data.logoDataUrl === 'string' ? data.logoDataUrl : '',
-      organizationName:
-        typeof data.organizationName === 'string' && data.organizationName.trim()
-          ? data.organizationName
-          : DEFAULT_BRANDING.organizationName,
-      logoShape: cfg.shape,
-      logoFit: cfg.fit,
-      logoPadding: cfg.padding,
-      logoBg: cfg.bg,
-      logoPdfSize: cfg.pdfSize,
-      logoPdfAlign: cfg.pdfAlign,
-      logoShowInPdfHeader: cfg.showInPdfHeader,
-      updatedAt: data.updatedAt,
-    };
+    const normalized = normalizeBrandingData(data);
+    const { updatedAt: _u, ...cacheable } = normalized;
+    void _u;
+    const ver = versions?.branding || extractDocVersion(data.updatedAt) || 'legacy';
+    writeVersionedCache(BRANDING_CACHE_KEY, cacheable, ver);
+    return normalized;
   } catch {
-    return { ...DEFAULT_BRANDING };
+    return cached ? normalizeBrandingData(cached.data) : { ...DEFAULT_BRANDING };
   }
 }
 
@@ -108,6 +151,9 @@ export async function saveAppBranding(branding: Omit<AppBranding, 'updatedAt'>):
       ...payload,
       updatedAt: serverTimestamp(),
     });
+    const nextVersion = makeVersionTag();
+    writeVersionedCache(BRANDING_CACHE_KEY, payload, nextVersion);
+    await bumpGlobalVersion({ branding: nextVersion });
     return payload;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/branding');

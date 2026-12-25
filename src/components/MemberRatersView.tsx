@@ -47,32 +47,59 @@ export function MemberRatersView({
 }: MemberRatersViewProps) {
   const { t } = useCopy();
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [fetchStatus, setFetchStatus] = useState<RaterFetchStatus>('ok');
   const [rows, setRows] = useState<MemberRaterStatusRow[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [remindedTick, setRemindedTick] = useState(0);
 
   const featureDisabled = period.allowMemberSeeRaters === false;
 
-  const loadRaters = useCallback(async () => {
-    if (featureDisabled) {
-      setLoading(false);
-      setRows([]);
+  const loadRaters = useCallback(
+    async (forceRefresh = false) => {
+      if (featureDisabled) {
+        setLoading(false);
+        setRefreshing(false);
+        setRows([]);
+        setStatusMessage(null);
+        setFetchedAt(null);
+        return;
+      }
+      if (forceRefresh) setRefreshing(true);
+      else setLoading(true);
       setStatusMessage(null);
-      return;
-    }
-    setLoading(true);
-    setStatusMessage(null);
-    const res = await fetchMemberRatersStatusDetailed(period.id, codeHash);
-    setFetchStatus(res.status);
-    setRows(res.rows);
-    setStatusMessage(res.message ?? null);
-    setLoading(false);
-  }, [period.id, codeHash, featureDisabled]);
+      const res = await fetchMemberRatersStatusDetailed(period.id, codeHash, {
+        forceRefresh,
+      });
+      setFetchStatus(res.status);
+      setRows(res.rows);
+      setStatusMessage(res.message ?? null);
+      if (res.fetchedAt) setFetchedAt(res.fetchedAt);
+      setLoading(false);
+      setRefreshing(false);
+      if (forceRefresh && res.status === 'ok') {
+        onNotify('success', 'Status Penilaiku berhasil diperbarui.');
+      }
+    },
+    [period.id, codeHash, featureDisabled, onNotify]
+  );
 
   useEffect(() => {
-    void loadRaters();
+    void loadRaters(false);
   }, [loadRaters]);
+
+  const updatedLabel = useMemo(() => {
+    if (!fetchedAt) return null;
+    try {
+      return new Date(fetchedAt).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return null;
+    }
+  }, [fetchedAt]);
 
   const { pending, completed } = useMemo(() => {
     const p: MemberRaterStatusRow[] = [];
@@ -141,18 +168,34 @@ export function MemberRatersView({
           </div>
 
           {!featureDisabled && fetchStatus === 'ok' && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="w-full h-3 rounded-full bg-white/15 overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[#2DD4BF] progress-fill"
                   style={{ transform: `scaleX(${ratio})` }}
                 />
               </div>
-              <p className="text-[14px] font-medium text-white/90">
-                {total === 0
-                  ? 'Belum ada daftar penilai yang ditugaskan untukmu.'
-                  : `${doneCount} dari ${total} sudah menilaimu`}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[14px] font-medium text-white/90">
+                  {total === 0
+                    ? 'Belum ada daftar penilai yang ditugaskan untukmu.'
+                    : `${doneCount} dari ${total} sudah menilaimu`}
+                  {updatedLabel ? (
+                    <span className="text-white/75 font-normal">
+                      {' '}· Diperbarui {updatedLabel} (tersimpan 5 menit)
+                    </span>
+                  ) : null}
+                </p>
+                <button
+                  type="button"
+                  disabled={loading || refreshing}
+                  onClick={() => void loadRaters(true)}
+                  className="min-h-[40px] px-3.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[14px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 press-scale transition-colors"
+                >
+                  <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                  <span>{refreshing ? 'Menyegarkan...' : 'Segarkan'}</span>
+                </button>
+              </div>
             </div>
           )}
         </section>
@@ -200,11 +243,12 @@ export function MemberRatersView({
             <div className="pt-1">
               <button
                 type="button"
-                onClick={() => void loadRaters()}
+                disabled={loading || refreshing}
+                onClick={() => void loadRaters(true)}
                 className="ios-btn ios-btn-secondary inline-flex items-center gap-2"
               >
-                <RefreshCw className="w-4 h-4" />
-                <span>Muat Ulang</span>
+                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                <span>Segarkan</span>
               </button>
             </div>
           </section>

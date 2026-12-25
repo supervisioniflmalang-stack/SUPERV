@@ -49,9 +49,9 @@
   html {
     font-family: var(--font-sans);
     font-size: 16px;
-    scroll-behavior: smooth;
     background-color: transparent;
     color: #0F2544;
+    overflow-x: clip;
   }
 
   body {
@@ -62,7 +62,7 @@
     background-color: transparent;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   button,
@@ -220,6 +220,23 @@
   box-shadow:
     inset -1px 0 0 rgba(255, 255, 255, 0.58),
     8px 0 32px -20px rgba(9, 24, 46, 0.2);
+}
+
+.modal-overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  transform: none !important;
+  filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  overscroll-behavior: contain;
 }
 
 .glass-modal {
@@ -691,7 +708,7 @@ html[data-photo-bg="true"] footer button {
 }
 
 .animate-page-enter {
-  animation: pageEnter 280ms var(--spring-ease) both;
+  animation: pageEnter 280ms var(--spring-ease) backwards;
 }
 
 .animate-card-enter {

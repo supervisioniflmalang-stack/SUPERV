@@ -1,14 +1,13 @@
 import {
   AlertTriangle,
-  ChevronDown,
-  ChevronUp,
   Download,
+  Eye,
   MessageSquare,
   RotateCcw,
   Search,
   User,
 } from 'lucide-react';
-import { Fragment, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { formatReadableError } from '../../lib/firebase';
 import { resetSingleResponse } from '../../lib/firestoreService';
 import type { AdminDashboardData, AdminMember, AssessmentResponse, QuestionItem } from '../../lib/types';
@@ -20,10 +19,12 @@ import {
   getResponseScaleMean,
 } from '../../lib/utils';
 import { ConfirmModal } from '../ConfirmModal';
+import { Modal } from '../Modal';
 
 interface AdminResultsTabProps {
   data: AdminDashboardData;
   onRefresh: () => Promise<void>;
+  onPatchData?: (updater: (prev: AdminDashboardData) => AdminDashboardData) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -35,7 +36,7 @@ interface SubmissionDetail {
   textValues: Array<{ item: QuestionItem; value: string }>;
 }
 
-export function AdminResultsTab({ data, onRefresh, onNotify }: AdminResultsTabProps) {
+export function AdminResultsTab({ data, onRefresh, onPatchData, onNotify }: AdminResultsTabProps) {
   const { period, members, assignments, responses } = data;
   const [search, setSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -166,6 +167,11 @@ export function AdminResultsTab({ data, onRefresh, onNotify }: AdminResultsTabPr
     });
   }, [resultRows, search, onlyLowRaters]);
 
+  const expandedRow = useMemo(
+    () => (expandedId ? resultRows.find((r) => r.member.id === expandedId) ?? null : null),
+    [expandedId, resultRows]
+  );
+
   const handleExportSummaryCsv = () => {
     const headers = [
       'Nama Dinilai',
@@ -248,14 +254,23 @@ export function AdminResultsTab({ data, onRefresh, onNotify }: AdminResultsTabPr
     if (!resetTarget) return;
     setResetting(true);
     try {
+      const targetAssignmentId = resetTarget.assignmentId;
+      const targetEvaluateeName = resetTarget.evaluateeName;
       await resetSingleResponse({
         periodId: period.id,
-        assignmentId: resetTarget.assignmentId,
+        assignmentId: targetAssignmentId,
         evaluatorCodeHash: resetTarget.evaluatorCodeHash,
       });
       setResetTarget(null);
-      await onRefresh();
-      onNotify('success', `Penilaian untuk ${resetTarget.evaluateeName} telah direset.`);
+      if (onPatchData) {
+        onPatchData((prev) => ({
+          ...prev,
+          responses: prev.responses.filter((r) => r.assignmentId !== targetAssignmentId),
+        }));
+      } else {
+        await onRefresh();
+      }
+      onNotify('success', `Penilaian untuk ${targetEvaluateeName} telah direset.`);
     } catch (err) {
       onNotify('error', formatReadableError(err));
     } finally {
@@ -344,223 +359,240 @@ export function AdminResultsTab({ data, onRefresh, onNotify }: AdminResultsTabPr
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EDF2F7] text-sm">
-                {filtered.map((row) => {
-                  const isExpanded = expandedId === row.member.id;
-                  return (
-                    <Fragment key={row.member.id}>
-                      <tr className="hover:bg-[#F8FAFC]">
-                        <td className="py-3.5 px-4">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-[#0F2544]">{row.member.name}</span>
-                            {row.isLowRaters && (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded-md">
-                                <AlertTriangle className="w-3 h-3" />
-                                <span>&lt; 3 penilai</span>
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-[#64748B] mt-0.5">
-                            {row.member.role || 'Anggota'}
-                            <span className="md:hidden">
-                              {row.member.department ? ` · ${row.member.department}` : ''}
-                            </span>
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4 hidden md:table-cell text-xs text-[#4A607A]">
-                          {row.member.department || '—'}
-                          {row.member.division ? ` · ${row.member.division}` : ''}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs font-semibold text-[#0F2544] tabular-nums whitespace-nowrap">
-                          {row.count} / {row.expected}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-base font-bold text-[#0D9488] tabular-nums whitespace-nowrap">
-                          {formatScore(row.finalAvg)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedId(isExpanded ? null : row.member.id)}
-                            className="min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F4F7FA] text-xs font-semibold text-[#334E68] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <span>{isExpanded ? 'Tutup' : 'Buka'}</span>
-                            {isExpanded ? (
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </td>
-                      </tr>
-
-                      {isExpanded && (
-                        <tr>
-                          <td colSpan={5} className="bg-[#F8FAFC] p-4 sm:p-5 border-t border-[#EDF2F7]">
-                            {row.count === 0 ? (
-                              <p className="text-sm text-[#64748B]">Belum ada nilai masuk untuk anggota ini.</p>
-                            ) : (
-                              <div className="space-y-6">
-                                {/* Per-item Averages (Scale Items) */}
-                                {scaleItems.length > 0 && (
-                                  <div>
-                                    <h4 className="text-xs font-bold text-[#0F2544] mb-3">
-                                      Rata-rata Tiap Butir Skala (1–5 · dari {row.count} penilaian)
-                                    </h4>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                                      {scaleItems.map((item, idx) => (
-                                        <div
-                                          key={item.id}
-                                          className="bg-white border border-[#DCE3EC] rounded-xl p-3 flex items-start justify-between gap-3"
-                                        >
-                                          <p className="text-xs text-[#4A607A] leading-snug">
-                                            <span className="font-mono font-semibold text-[#0F2544] mr-1.5">
-                                              Q{idx + 1}.
-                                            </span>
-                                            {item.text}
-                                          </p>
-                                          <span className="font-mono text-sm font-bold text-[#0D9488] shrink-0 tabular-nums">
-                                            {formatScore(row.itemAvgs[idx])}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Non-Anonymous Submissions Per Evaluator */}
-                                <div>
-                                  <h4 className="text-xs font-bold text-[#0F2544] mb-3">
-                                    Detail Penilaian per Penilai (Terlihat Lengkap untuk Admin)
-                                  </h4>
-                                  <div className="space-y-3">
-                                    {row.submissions.map((sub) => {
-                                      const evName = sub.evaluator?.name ?? sub.resp.evaluatorId;
-                                      const evMeta = [
-                                        sub.evaluator?.role,
-                                        sub.evaluator?.department,
-                                        sub.evaluator?.division,
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' · ');
-                                      const submittedDate = sub.resp.submittedAt?.toDate?.();
-
-                                      return (
-                                        <div
-                                          key={sub.resp.assignmentId}
-                                          className="bg-white border border-[#DCE3EC] rounded-xl p-4 space-y-3"
-                                        >
-                                          {/* Header row: evaluator identity + mean + reset */}
-                                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2.5 border-b border-[#EDF2F7]">
-                                            <div className="flex items-start gap-2.5 min-w-0">
-                                              <div className="w-8 h-8 rounded-lg bg-[#E8EEF6] text-[#0F2544] flex items-center justify-center shrink-0 mt-0.5">
-                                                <User className="w-4 h-4" />
-                                              </div>
-                                              <div className="min-w-0">
-                                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                                  <span className="text-sm font-bold text-[#0F2544]">
-                                                    {evName}
-                                                  </span>
-                                                  <span className="text-xs font-semibold text-[#0D9488]">
-                                                    · {sub.resp.relationship}
-                                                  </span>
-                                                </div>
-                                                {evMeta && (
-                                                  <p className="text-xs text-[#64748B] truncate">{evMeta}</p>
-                                                )}
-                                                {submittedDate && (
-                                                  <p className="text-[11px] text-[#94A3B8] mt-0.5">
-                                                    Dikirim {submittedDate.toLocaleString('id-ID')}
-                                                  </p>
-                                                )}
-                                              </div>
-                                            </div>
-
-                                            <div className="flex items-center gap-3 shrink-0">
-                                              {sub.mean !== null && (
-                                                <div className="text-right">
-                                                  <p className="text-[10px] uppercase tracking-wide text-[#64748B] font-semibold">
-                                                    Rata-rata
-                                                  </p>
-                                                  <p className="font-mono text-base font-bold text-[#0D9488] tabular-nums leading-tight">
-                                                    {formatScore(sub.mean)}
-                                                  </p>
-                                                </div>
-                                              )}
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  setResetTarget({
-                                                    assignmentId: sub.resp.assignmentId,
-                                                    evaluateeName: row.member.name,
-                                                    evaluatorName: evName,
-                                                    evaluatorCodeHash: sub.evaluator?.codeHash,
-                                                  })
-                                                }
-                                                className="min-h-[34px] px-2.5 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-xs font-semibold text-[#B91C1C] inline-flex items-center gap-1 cursor-pointer"
-                                                title="Reset penilaian ini agar penilai dapat mengirim ulang"
-                                              >
-                                                <RotateCcw className="w-3.5 h-3.5" />
-                                                <span>Reset</span>
-                                              </button>
-                                            </div>
-                                          </div>
-
-                                          {/* Individual scale scores */}
-                                          {sub.scaleValues.length > 0 && (
-                                            <div className="flex flex-wrap gap-1.5">
-                                              {sub.scaleValues.map((sv) => (
-                                                <div
-                                                  key={sv.item.id}
-                                                  title={`Q${sv.index + 1}: ${sv.item.text}`}
-                                                  className="px-2.5 py-1 rounded-lg bg-[#F4F7FA] border border-[#E2E8F0] text-xs inline-flex items-center gap-1.5 tabular-nums"
-                                                >
-                                                  <span className="font-mono font-semibold text-[#4A607A]">
-                                                    Q{sv.index + 1}
-                                                  </span>
-                                                  <span className="font-mono font-bold text-[#0F2544]">
-                                                    {sv.value ?? '—'}
-                                                  </span>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          )}
-
-                                          {/* Individual text responses / comments */}
-                                          {sub.textValues.length > 0 && (
-                                            <div className="space-y-2 pt-1">
-                                              {sub.textValues.map((tv, tidx) => (
-                                                <div
-                                                  key={`${tv.item.id}-${tidx}`}
-                                                  className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3"
-                                                >
-                                                  <p className="text-[11px] font-semibold text-[#4A607A] flex items-center gap-1.5 mb-1">
-                                                    <MessageSquare className="w-3 h-3 text-[#0D9488] shrink-0" />
-                                                    <span>{tv.item.text}</span>
-                                                  </p>
-                                                  <p className="text-sm text-[#0F2544] leading-relaxed whitespace-pre-wrap">
-                                                    {tv.value}
-                                                  </p>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
+                {filtered.map((row) => (
+                  <tr key={row.member.id} className="hover:bg-[#F8FAFC]">
+                    <td className="py-3.5 px-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#0F2544]">{row.member.name}</span>
+                        {row.isLowRaters && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded-md">
+                            <AlertTriangle className="w-3 h-3" />
+                            <span>&lt; 3 penilai</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#64748B] mt-0.5">
+                        {row.member.role || 'Anggota'}
+                        <span className="md:hidden">
+                          {row.member.department ? ` · ${row.member.department}` : ''}
+                        </span>
+                      </p>
+                    </td>
+                    <td className="py-3.5 px-4 hidden md:table-cell text-xs text-[#4A607A]">
+                      {row.member.department || '—'}
+                      {row.member.division ? ` · ${row.member.division}` : ''}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs font-semibold text-[#0F2544] tabular-nums whitespace-nowrap">
+                      {row.count} / {row.expected}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-base font-bold text-[#0D9488] tabular-nums whitespace-nowrap">
+                      {formatScore(row.finalAvg)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedId(row.member.id)}
+                        className="min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F4F7FA] text-xs font-semibold text-[#334E68] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Lihat Detail</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {/* Modal Detail Nilai Anggota */}
+      <Modal
+        open={Boolean(expandedRow)}
+        onClose={() => setExpandedId(null)}
+        title={expandedRow ? `Rincian Nilai · ${expandedRow.member.name}` : 'Rincian Nilai Anggota'}
+        subtitle={
+          expandedRow
+            ? `${[
+                expandedRow.member.role || 'Anggota',
+                expandedRow.member.department,
+                expandedRow.member.division,
+              ]
+                .filter(Boolean)
+                .join(' · ')} · ${expandedRow.count}/${expandedRow.expected} penilaian masuk · Rata-rata ${formatScore(expandedRow.finalAvg)}`
+            : undefined
+        }
+        size="4xl"
+        footer={
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-[#64748B]">
+              Khusus admin: identitas penilai ditampilkan lengkap.
+            </span>
+            <button
+              type="button"
+              onClick={() => setExpandedId(null)}
+              className="min-h-[40px] px-4 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-sm font-medium text-[#334E68] cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        }
+      >
+        {expandedRow && (
+          expandedRow.count === 0 ? (
+            <p className="text-sm text-[#64748B]">Belum ada nilai masuk untuk anggota ini.</p>
+          ) : (
+            <div className="space-y-6">
+              {/* Per-item Averages (Scale Items) */}
+              {scaleItems.length > 0 && (
+                <div>
+                  <h4 className="text-xs sm:text-sm font-bold text-[#0F2544] mb-3">
+                    Rata-rata Tiap Butir Skala (1–5 · dari {expandedRow.count} penilaian)
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {scaleItems.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="bg-white border border-[#DCE3EC] rounded-xl p-3 flex items-start justify-between gap-3"
+                      >
+                        <p className="text-xs sm:text-sm text-[#4A607A] leading-snug">
+                          <span className="font-mono font-semibold text-[#0F2544] mr-1.5">
+                            Q{idx + 1}.
+                          </span>
+                          {item.text}
+                        </p>
+                        <span className="font-mono text-sm font-bold text-[#0D9488] shrink-0 tabular-nums">
+                          {formatScore(expandedRow.itemAvgs[idx])}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Non-Anonymous Submissions Per Evaluator */}
+              <div>
+                <h4 className="text-xs sm:text-sm font-bold text-[#0F2544] mb-3">
+                  Detail Penilaian per Penilai (Terlihat Lengkap untuk Admin)
+                </h4>
+                <div className="space-y-3">
+                  {expandedRow.submissions.map((sub) => {
+                    const evName = sub.evaluator?.name ?? sub.resp.evaluatorId;
+                    const evMeta = [
+                      sub.evaluator?.role,
+                      sub.evaluator?.department,
+                      sub.evaluator?.division,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    const submittedDate = sub.resp.submittedAt?.toDate?.();
+
+                    return (
+                      <div
+                        key={sub.resp.assignmentId}
+                        className="bg-white border border-[#DCE3EC] rounded-xl p-4 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2.5 border-b border-[#EDF2F7]">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <div className="w-8 h-8 rounded-lg bg-[#E8EEF6] text-[#0F2544] flex items-center justify-center shrink-0 mt-0.5">
+                              <User className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="text-sm font-bold text-[#0F2544]">
+                                  {evName}
+                                </span>
+                                <span className="text-xs font-semibold text-[#0D9488]">
+                                  · {sub.resp.relationship}
+                                </span>
+                              </div>
+                              {evMeta && (
+                                <p className="text-xs text-[#64748B] truncate">{evMeta}</p>
+                              )}
+                              {submittedDate && (
+                                <p className="text-[11px] text-[#64748B] mt-0.5">
+                                  Dikirim {submittedDate.toLocaleString('id-ID')}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 shrink-0">
+                            {sub.mean !== null && (
+                              <div className="text-right">
+                                <p className="text-[10px] uppercase tracking-wide text-[#64748B] font-semibold">
+                                  Rata-rata
+                                </p>
+                                <p className="font-mono text-base font-bold text-[#0D9488] tabular-nums leading-tight">
+                                  {formatScore(sub.mean)}
+                                </p>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setResetTarget({
+                                  assignmentId: sub.resp.assignmentId,
+                                  evaluateeName: expandedRow.member.name,
+                                  evaluatorName: evName,
+                                  evaluatorCodeHash: sub.evaluator?.codeHash,
+                                })
+                              }
+                              className="min-h-[36px] px-3 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-xs font-semibold text-[#B91C1C] inline-flex items-center gap-1 cursor-pointer"
+                              title="Reset penilaian ini agar penilai dapat mengirim ulang"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Reset</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {sub.scaleValues.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {sub.scaleValues.map((sv) => (
+                              <div
+                                key={sv.item.id}
+                                title={`Q${sv.index + 1}: ${sv.item.text}`}
+                                className="px-2.5 py-1 rounded-lg bg-[#F4F7FA] border border-[#E2E8F0] text-xs inline-flex items-center gap-1.5 tabular-nums"
+                              >
+                                <span className="font-mono font-semibold text-[#4A607A]">
+                                  Q{sv.index + 1}
+                                </span>
+                                <span className="font-mono font-bold text-[#0F2544]">
+                                  {sv.value ?? '—'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {sub.textValues.length > 0 && (
+                          <div className="space-y-2 pt-1">
+                            {sub.textValues.map((tv, tidx) => (
+                              <div
+                                key={`${tv.item.id}-${tidx}`}
+                                className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3"
+                              >
+                                <p className="text-xs font-semibold text-[#4A607A] flex items-center gap-1.5 mb-1">
+                                  <MessageSquare className="w-3.5 h-3.5 text-[#0D9488] shrink-0" />
+                                  <span>{tv.item.text}</span>
+                                </p>
+                                <p className="text-sm text-[#0F2544] leading-relaxed whitespace-pre-wrap">
+                                  {tv.value}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )
+        )}
+      </Modal>
 
       <ConfirmModal
         open={Boolean(resetTarget)}

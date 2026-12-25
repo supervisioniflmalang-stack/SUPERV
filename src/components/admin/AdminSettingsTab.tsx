@@ -28,6 +28,7 @@ import {
 } from '../../lib/firebase';
 import {
   addAdminUser,
+  clearMemberRatersCache,
   createPeriod,
   deleteSinglePeriodCompletely,
   listAdminUsers,
@@ -62,6 +63,7 @@ import type {
   AdminDashboardData,
   AdminMember,
   AdminUser,
+  EmailLog,
   LogoBg,
   LogoFit,
   LogoPdfAlign,
@@ -76,6 +78,8 @@ import {
 } from '../../lib/utils';
 import { BrandLogo } from '../BrandLogo';
 import { ConfirmModal } from '../ConfirmModal';
+import { Modal } from '../Modal';
+import { TermRaportPicker } from './TermRaportPicker';
 
 interface AdminSettingsTabProps {
   data: AdminDashboardData;
@@ -83,6 +87,7 @@ interface AdminSettingsTabProps {
   totalPeriodsCount: number;
   initialGroup?: 'all' | 'email' | 'period' | 'logo' | 'admin';
   onRefresh: () => Promise<void>;
+  onPatchData?: (updater: (prev: AdminDashboardData) => AdminDashboardData) => void;
   onSwitchPeriod: (periodId: string) => Promise<void>;
   onResetAllDone: () => Promise<void>;
   onPeriodDeleted: (deletedPeriodId: string) => Promise<void>;
@@ -97,6 +102,7 @@ export function AdminSettingsTab({
   totalPeriodsCount,
   initialGroup = 'all',
   onRefresh,
+  onPatchData,
   onSwitchPeriod,
   onResetAllDone,
   onPeriodDeleted,
@@ -367,21 +373,39 @@ export function AdminSettingsTab({
     }
   };
 
+  const patchEmailLogLocal = (entry: EmailLog) => {
+    if (!onPatchData) return;
+    onPatchData((prev) => ({
+      ...prev,
+      emailLogs: { ...prev.emailLogs, [entry.memberId]: entry },
+    }));
+  };
+
   const handleConfirmSingleSend = async () => {
     const target = singleSendTarget;
     if (!target) return;
     const cleanUrl = formUrl.trim() || window.location.origin;
 
     if (!isValidRecipientEmail(target.email)) {
+      const errorMsg = 'Email belum diisi atau tidak valid';
       await saveEmailLog({
         periodId: period.id,
         memberId: target.id,
         status: 'tidak terkirim',
         sentTo: target.email,
-        error: 'Email belum diisi atau tidak valid',
+        error: errorMsg,
       });
       setSingleSendTarget(null);
-      await onRefresh();
+      if (onPatchData) {
+        patchEmailLogLocal({
+          memberId: target.id,
+          status: 'tidak terkirim',
+          sentTo: target.email,
+          error: errorMsg,
+        });
+      } else {
+        await onRefresh();
+      }
       onNotify('error', `Email ${target.name} belum valid — ditandai "tidak terkirim" (kirim via WhatsApp).`);
       return;
     }
@@ -398,6 +422,7 @@ export function AdminSettingsTab({
         accessToken: token,
         member: target,
         formUrl: cleanUrl,
+        periodName: period.name,
       });
       await saveEmailLog({
         periodId: period.id,
@@ -407,7 +432,16 @@ export function AdminSettingsTab({
         error: '',
       });
       setSingleSendTarget(null);
-      await onRefresh();
+      if (onPatchData) {
+        patchEmailLogLocal({
+          memberId: target.id,
+          status: 'sent',
+          sentTo: target.email,
+          error: '',
+        });
+      } else {
+        await onRefresh();
+      }
       onNotify('success', `Email kode unik berhasil dikirim ke ${target.email}.`);
     } catch (err) {
       if (err instanceof GmailAuthExpiredError) {
@@ -423,7 +457,16 @@ export function AdminSettingsTab({
         error: msg,
       });
       setSingleSendTarget(null);
-      await onRefresh();
+      if (onPatchData) {
+        patchEmailLogLocal({
+          memberId: target.id,
+          status: 'failed',
+          sentTo: target.email,
+          error: msg,
+        });
+      } else {
+        await onRefresh();
+      }
       onNotify('error', `Gagal mengirim ke ${target.email}: ${msg}`);
     } finally {
       setSendingEmailId(null);
@@ -450,19 +493,27 @@ export function AdminSettingsTab({
     let tidakTerkirim = 0;
     let gagal = 0;
     let authExpired = false;
+    const patchedLogs: Record<string, EmailLog> = {};
 
     for (let i = 0; i < targets.length; i++) {
       const m = targets[i];
       setBulkProgress(`Mengirim ${i + 1} / ${targets.length} (${m.name})...`);
 
       if (!isValidRecipientEmail(m.email)) {
+        const errorMsg = 'Email belum diisi atau tidak valid';
         await saveEmailLog({
           periodId: period.id,
           memberId: m.id,
           status: 'tidak terkirim',
           sentTo: m.email,
-          error: 'Email belum diisi atau tidak valid',
+          error: errorMsg,
         });
+        patchedLogs[m.id] = {
+          memberId: m.id,
+          status: 'tidak terkirim',
+          sentTo: m.email,
+          error: errorMsg,
+        };
         tidakTerkirim++;
         continue;
       }
@@ -472,6 +523,7 @@ export function AdminSettingsTab({
           accessToken: token,
           member: m,
           formUrl: cleanUrl,
+          periodName: period.name,
         });
         await saveEmailLog({
           periodId: period.id,
@@ -480,6 +532,12 @@ export function AdminSettingsTab({
           sentTo: m.email,
           error: '',
         });
+        patchedLogs[m.id] = {
+          memberId: m.id,
+          status: 'sent',
+          sentTo: m.email,
+          error: '',
+        };
         terkirim++;
       } catch (err) {
         if (err instanceof GmailAuthExpiredError) {
@@ -496,6 +554,12 @@ export function AdminSettingsTab({
           sentTo: m.email,
           error: msg,
         });
+        patchedLogs[m.id] = {
+          memberId: m.id,
+          status: 'failed',
+          sentTo: m.email,
+          error: msg,
+        };
         gagal++;
       }
     }
@@ -503,7 +567,16 @@ export function AdminSettingsTab({
     setBulkSending(false);
     setBulkProgress(null);
     setConfirmBulkSend(false);
-    await onRefresh();
+    if (onPatchData) {
+      if (Object.keys(patchedLogs).length > 0) {
+        onPatchData((prev) => ({
+          ...prev,
+          emailLogs: { ...prev.emailLogs, ...patchedLogs },
+        }));
+      }
+    } else {
+      await onRefresh();
+    }
 
     if (authExpired) {
       onNotify('error', `Sesi izin Gmail berakhir di tengah proses. Terkirim sementara: ${terkirim}. Silakan hubungkan Gmail lagi.`);
@@ -541,13 +614,17 @@ export function AdminSettingsTab({
         type: q.type,
         required: q.required,
       }));
-      await updatePeriodSettings(period.id, {
+      const localPatch = await updatePeriodSettings(period.id, {
         name: periodName,
         isOpen,
         deadline,
         ...(questionsLocked ? {} : { questionItems: cleanedItems }),
       });
-      await onRefresh();
+      if (onPatchData) {
+        onPatchData((prev) => ({ ...prev, period: { ...prev.period, ...localPatch } }));
+      } else {
+        await onRefresh();
+      }
       onNotify(
         'success',
         questionsLocked
@@ -564,11 +641,15 @@ export function AdminSettingsTab({
   const handleSaveRaterSettings = async () => {
     setSavingRaterSettings(true);
     try {
-      await updatePeriodSettings(period.id, {
+      const localPatch = await updatePeriodSettings(period.id, {
         allowMemberSeeRaters,
         raterReminderTemplate: raterReminderTemplate.trim() || DEFAULT_RATER_WA_TEMPLATE,
       });
-      await onRefresh();
+      if (onPatchData) {
+        onPatchData((prev) => ({ ...prev, period: { ...prev.period, ...localPatch } }));
+      } else {
+        await onRefresh();
+      }
       onNotify(
         'success',
         allowMemberSeeRaters
@@ -591,6 +672,7 @@ export function AdminSettingsTab({
         assignments,
         responses,
       });
+      clearMemberRatersCache();
       onNotify(
         'success',
         `Sinkronisasi selesai: ${result.raterLists} daftar penilai & ${result.completedStatuses} status selesai diperbarui.`
@@ -612,14 +694,23 @@ export function AdminSettingsTab({
   const handleRegenAll = async () => {
     setRegenLoading(true);
     try {
-      await regenerateAllMemberCodes({
+      const nextMembers = await regenerateAllMemberCodes({
         periodId: period.id,
         allMembers: members,
         allAssignments: assignments,
         allResponses: responses,
       });
+      clearMemberRatersCache();
       setConfirmRegenAll(false);
-      await onRefresh();
+      if (onPatchData) {
+        onPatchData((prev) => ({
+          ...prev,
+          members: nextMembers,
+          emailLogs: {},
+        }));
+      } else {
+        await onRefresh();
+      }
       onNotify('success', 'Seluruh kode akses 5 digit berhasil dibuat ulang & status email direset.');
     } catch (err) {
       onNotify('error', formatReadableError(err));
@@ -631,15 +722,28 @@ export function AdminSettingsTab({
   const handleRegenSingle = async (m: AdminMember) => {
     setRegenTarget(m);
     try {
-      const nextCode = await regenerateSingleMemberCode({
+      const updated = await regenerateSingleMemberCode({
         periodId: period.id,
         targetMember: m,
         allMembers: members,
         allAssignments: assignments,
         allResponses: responses,
       });
-      await onRefresh();
-      onNotify('success', `Kode baru untuk ${m.name}: ${nextCode} (siap dikirim ulang).`);
+      clearMemberRatersCache();
+      if (onPatchData) {
+        onPatchData((prev) => {
+          const nextEmailLogs = { ...prev.emailLogs };
+          delete nextEmailLogs[m.id];
+          return {
+            ...prev,
+            members: prev.members.map((item) => (item.id === updated.id ? updated : item)),
+            emailLogs: nextEmailLogs,
+          };
+        });
+      } else {
+        await onRefresh();
+      }
+      onNotify('success', `Kode baru untuk ${m.name}: ${updated.code} (siap dikirim ulang).`);
     } catch (err) {
       onNotify('error', formatReadableError(err));
     } finally {
@@ -736,8 +840,8 @@ export function AdminSettingsTab({
 
   const previewHtml = useMemo(() => {
     if (!previewMember) return '';
-    return buildInvitationEmail(previewMember, formUrl.trim() || window.location.origin).htmlBody;
-  }, [previewMember, formUrl]);
+    return buildInvitationEmail(previewMember, formUrl.trim() || window.location.origin, period.name).htmlBody;
+  }, [previewMember, formUrl, period.name]);
 
   const sampleForPreview: AdminMember = members[0] ?? {
     id: 'preview',
@@ -1019,6 +1123,7 @@ export function AdminSettingsTab({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-semibold text-[#334E68] mb-1.5">Nama Periode</label>
+            <TermRaportPicker value={periodName} onChange={setPeriodName} />
             <input
               value={periodName}
               onChange={(e) => setPeriodName(e.target.value)}
@@ -1212,9 +1317,10 @@ export function AdminSettingsTab({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <div>
             <label className="block text-xs font-semibold text-[#334E68] mb-1">Nama Periode Baru</label>
+            <TermRaportPicker value={newPeriodName} onChange={setNewPeriodName} />
             <input
               required
-              placeholder="Contoh: Periode 2"
+              placeholder="Atau ketik nama sendiri"
               value={newPeriodName}
               onChange={(e) => setNewPeriodName(e.target.value)}
               className="w-full min-h-[42px] px-3 rounded-xl border border-[#CBD5E1] text-sm"
@@ -1723,40 +1829,26 @@ export function AdminSettingsTab({
       </section>
 
       {/* Email Template Preview Modal (sandboxed iframe) */}
-      {previewMember && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#09182E]/45 animate-backdrop-fade"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-2xl max-h-[90dvh] glass-modal animate-sheet-up rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#DCE3EC] flex items-center justify-between gap-4">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-[#0F2544]">Pratinjau Email Undangan</h3>
-                <p className="text-xs text-[#64748B]">
-                  Subjek: Undangan Peer Assessment — Kode Akses Evaluasi Internal | {previewMember.name}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewMember(null)}
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-[#5A708B] hover:bg-[#F4F7FA] cursor-pointer"
-                aria-label="Tutup pratinjau"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-auto bg-[#EEF2F7] p-2">
-              <iframe
-                title="Pratinjau Template Email"
-                sandbox=""
-                srcDoc={previewHtml}
-                className="w-full h-[560px] rounded-xl bg-white border border-[#DCE3EC]"
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        open={Boolean(previewMember)}
+        onClose={() => setPreviewMember(null)}
+        title="Pratinjau Email Undangan"
+        subtitle={
+          previewMember
+            ? `Subjek: Undangan Peer Assessment — Kode Akses Evaluasi Internal | ${previewMember.name}`
+            : undefined
+        }
+        size="2xl"
+        noBodyPadding
+        bodyClassName="bg-[#EEF2F7] p-3"
+      >
+        <iframe
+          title="Pratinjau Template Email"
+          sandbox=""
+          srcDoc={previewHtml}
+          className="w-full h-[560px] rounded-xl bg-white border border-[#DCE3EC] block"
+        />
+      </Modal>
 
       {/* Confirmation: Send 1 Email */}
       <ConfirmModal

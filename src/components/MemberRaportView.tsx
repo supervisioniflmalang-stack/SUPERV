@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   CalendarClock,
-  Camera,
   CheckCircle2,
   Download,
   Eye,
@@ -10,10 +9,8 @@ import {
   Lock,
   Phone,
   SlidersHorizontal,
-  Trash2,
-  X,
 } from 'lucide-react';
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useAppearance } from '../lib/AppearanceContext';
 import { buildAppearancePdfOptions } from '../lib/appearanceService';
 import { useBranding } from '../lib/BrandingContext';
@@ -31,6 +28,7 @@ import type { MemberPortal, Period, PublishedRaport } from '../lib/types';
 import { formatDeadlineId, getInitials } from '../lib/utils';
 import { AnimatedNumber } from './AnimatedNumber';
 import { MemberPortalHeader, type MemberNavKey } from './MemberPortalHeader';
+import { Modal } from './Modal';
 import { ContentCardSkeleton } from './Skeleton';
 
 interface MemberRaportViewProps {
@@ -46,36 +44,6 @@ interface MemberRaportViewProps {
 }
 
 const OTP_UNLOCK_SESSION_PREFIX = 'ifl_raport_otp_ok_';
-const PROFILE_PHOTO_PREFIX = 'ifl_member_photo_v1_';
-
-function compressProfilePhoto(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('File bukan gambar yang valid.'));
-      img.onload = () => {
-        const size = 240;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Browser tidak mendukung pemrosesan gambar.'));
-          return;
-        }
-        const scale = Math.max(size / img.width, size / img.height);
-        const w = img.width * scale;
-        const h = img.height * scale;
-        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 function formatWaDisplay(raw?: string): string {
   const digits = String(raw ?? '').trim();
@@ -99,15 +67,6 @@ export function MemberRaportView({
   const { config: appearanceConfig, photos: appearancePhotos, devicePrefs, updateDevicePrefs } =
     useAppearance();
 
-  const photoKey = `${PROFILE_PHOTO_PREFIX}${codeHash.slice(0, 24)}`;
-  const [photoDataUrl, setPhotoDataUrl] = useState<string>(() => {
-    try {
-      return localStorage.getItem(photoKey) || '';
-    } catch {
-      return '';
-    }
-  });
-
   const [loading, setLoading] = useState(true);
   const [snapshot, setSnapshot] = useState<PublishedRaport | null>(null);
   const [otpVerified, setOtpVerified] = useState(false);
@@ -118,14 +77,6 @@ export function MemberRaportView({
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [previewingPdf, setPreviewingPdf] = useState(false);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      setPhotoDataUrl(localStorage.getItem(photoKey) || '');
-    } catch {
-      setPhotoDataUrl('');
-    }
-  }, [photoKey]);
 
   useEffect(() => {
     let active = true;
@@ -152,30 +103,6 @@ export function MemberRaportView({
       if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
     };
   }, [pdfPreviewUrl]);
-
-  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const compressed = await compressProfilePhoto(file);
-      localStorage.setItem(photoKey, compressed);
-      setPhotoDataUrl(compressed);
-      onNotify('success', 'Foto profil disimpan di perangkat ini.');
-    } catch (err) {
-      onNotify('error', formatReadableError(err));
-    }
-  };
-
-  const handleRemovePhoto = () => {
-    try {
-      localStorage.removeItem(photoKey);
-    } catch {
-      // Ignore storage error
-    }
-    setPhotoDataUrl('');
-    onNotify('success', 'Foto profil dihapus dari perangkat ini.');
-  };
 
   const handleVerifyOtp = async (e: FormEvent) => {
     e.preventDefault();
@@ -289,44 +216,14 @@ export function MemberRaportView({
       />
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-mobile-tabbar space-y-5 animate-page-enter">
-        {/* 1. Identitas & Foto Profil */}
+        {/* 1. Identitas Anggota */}
         <section
           className="ios-card-navy text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center gap-6 animate-card-enter"
           style={{ ['--stagger' as string]: 0 }}
         >
-          <div className="flex flex-col items-center sm:items-start gap-2 shrink-0">
-            <div className="relative w-24 h-24 rounded-[26px] bg-white/15 border border-white/25 overflow-hidden flex items-center justify-center text-[30px] font-bold">
-              {photoDataUrl ? (
-                <img
-                  src={photoDataUrl}
-                  alt={portal.evaluatorName}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span>{getInitials(portal.evaluatorName)}</span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="min-h-[36px] px-3 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer press-scale">
-                <Camera className="w-4 h-4" />
-                <span>{photoDataUrl ? 'Ganti' : 'Foto'}</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handlePhotoUpload}
-                  className="hidden"
-                />
-              </label>
-              {photoDataUrl && (
-                <button
-                  type="button"
-                  onClick={handleRemovePhoto}
-                  className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white flex items-center justify-center cursor-pointer press-scale"
-                  aria-label="Hapus foto profil"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
+          <div className="flex flex-col items-center sm:items-start shrink-0">
+            <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-[26px] bg-white/15 border border-white/25 flex items-center justify-center text-[28px] sm:text-[32px] font-bold">
+              <span>{getInitials(portal.evaluatorName)}</span>
             </div>
           </div>
 
@@ -342,9 +239,6 @@ export function MemberRaportView({
               <span className="inline-flex items-center gap-1.5">
                 <Phone className="w-4 h-4 text-[#5EEAD4]" />
                 <span>WA: {formatWaDisplay(portal.whatsapp)}</span>
-              </span>
-              <span className="text-white/75">
-                Foto profil tersimpan lokal di perangkat ini.
               </span>
             </div>
           </div>
@@ -602,48 +496,36 @@ export function MemberRaportView({
       </main>
 
       {/* PDF Preview Modal / Bottom Sheet */}
-      {pdfPreviewUrl && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#09182E]/55 animate-backdrop-fade"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-4xl h-[92dvh] sm:h-[90vh] glass-modal animate-sheet-up rounded-t-[28px] sm:rounded-[28px] overflow-hidden flex flex-col">
-            <div className="px-5 py-3.5 border-b border-[#0F2544]/10 flex items-center justify-between gap-3">
-              <h3 className="text-[18px] font-bold text-[#0F2544]">
-                Pratinjau PDF Raport
-              </h3>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  disabled={downloadingPdf}
-                  className="ios-btn ios-btn-primary min-h-[44px] px-4 text-[15px]"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Unduh</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    URL.revokeObjectURL(pdfPreviewUrl);
-                    setPdfPreviewUrl(null);
-                  }}
-                  className="w-11 h-11 rounded-full flex items-center justify-center text-[#0F2544] hover:bg-[#0F2544]/10 cursor-pointer press-scale"
-                  aria-label="Tutup pratinjau PDF"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <iframe
-              title="Pratinjau Raport PDF"
-              src={pdfPreviewUrl}
-              className="flex-1 w-full bg-[#E2E8F0]"
-            />
-          </div>
-        </div>
-      )}
+      <Modal
+        open={Boolean(pdfPreviewUrl)}
+        onClose={() => {
+          if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+          setPdfPreviewUrl(null);
+        }}
+        title="Pratinjau PDF Raport"
+        size="4xl"
+        fullHeight
+        noBodyPadding
+        headerActions={
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={downloadingPdf}
+            className="ios-btn ios-btn-primary min-h-[40px] px-3.5 text-[14px]"
+          >
+            <Download className="w-4 h-4" />
+            <span>Unduh</span>
+          </button>
+        }
+      >
+        {pdfPreviewUrl && (
+          <iframe
+            title="Pratinjau Raport PDF"
+            src={pdfPreviewUrl}
+            className="w-full h-full min-h-[60dvh] bg-[#E2E8F0] block"
+          />
+        )}
+      </Modal>
     </div>
   );
 }

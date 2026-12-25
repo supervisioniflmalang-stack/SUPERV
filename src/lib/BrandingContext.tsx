@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { getAppBranding } from './raportService';
+import { getAppBranding, readCachedAppBranding } from './raportService';
 import { DEFAULT_BRANDING, resolveLogoDisplayConfig } from './raportUtils';
 import type { AppBranding, LogoDisplayConfig } from './types';
 
@@ -7,7 +7,7 @@ interface BrandingContextValue {
   branding: AppBranding;
   logoConfig: LogoDisplayConfig;
   loaded: boolean;
-  refreshBranding: () => Promise<void>;
+  refreshBranding: (force?: boolean) => Promise<void>;
   setBrandingLocal: (next: AppBranding) => void;
 }
 
@@ -39,11 +39,17 @@ function syncFavicon(logoDataUrl: string) {
 }
 
 export function BrandingProvider({ children }: { children: ReactNode }) {
-  const [branding, setBranding] = useState<AppBranding>(DEFAULT_BRANDING);
-  const [loaded, setLoaded] = useState(false);
+  const [branding, setBranding] = useState<AppBranding>(
+    () => readCachedAppBranding() ?? DEFAULT_BRANDING
+  );
+  const [loaded, setLoaded] = useState(() => readCachedAppBranding() !== null);
 
-  const refreshBranding = useCallback(async () => {
-    const next = await getAppBranding();
+  useEffect(() => {
+    if (branding.logoDataUrl) syncFavicon(branding.logoDataUrl);
+  }, [branding.logoDataUrl]);
+
+  const refreshBranding = useCallback(async (force = false) => {
+    const next = await getAppBranding(force);
     setBranding(next);
     syncFavicon(next.logoDataUrl);
     setLoaded(true);
@@ -68,7 +74,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshBranding();
+    void refreshBranding(false);
   }, [refreshBranding]);
 
   const logoConfig = resolveLogoDisplayConfig(branding);

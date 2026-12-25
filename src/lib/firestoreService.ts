@@ -461,54 +461,57 @@ export async function updatePeriodSettings(
       | 'raterReminderTemplate'
     >
   >
-): Promise<void> {
+): Promise<Partial<Period>> {
   try {
     const periodRef = doc(db, 'periods', periodId);
-    const currentSnap = await getDoc(periodRef);
-    if (!currentSnap.exists()) throw new Error('Periode tidak ditemukan.');
-    const current = currentSnap.data() as Period;
 
-    const nextQuestionItems = patch.questionItems !== undefined ? patch.questionItems : current.questionItems;
-    let nextQuestions = patch.questions !== undefined ? patch.questions : current.questions;
-    let nextOpenQuestion = patch.openQuestion !== undefined ? patch.openQuestion.trim() : current.openQuestion;
-
-    if (patch.questionItems !== undefined) {
-      const synced = syncLegacyPeriodFields(patch.questionItems);
-      nextQuestions = synced.questions;
-      nextOpenQuestion = synced.openQuestion;
-    }
-
-    const nextAllowRaters =
-      patch.allowMemberSeeRaters !== undefined
-        ? patch.allowMemberSeeRaters
-        : current.allowMemberSeeRaters;
-    const nextRaterTemplate =
-      patch.raterReminderTemplate !== undefined
-        ? patch.raterReminderTemplate.trim().slice(0, 600)
-        : current.raterReminderTemplate;
-
-    const payload: Record<string, unknown> = {
-      id: current.id,
-      name: patch.name !== undefined ? patch.name.trim() : current.name,
-      isOpen: patch.isOpen !== undefined ? patch.isOpen : current.isOpen,
-      deadline: patch.deadline !== undefined ? patch.deadline.trim() : current.deadline,
-      questions: nextQuestions,
-      openQuestion: nextOpenQuestion,
-      memberCount: current.memberCount,
-      assignmentCount: current.assignmentCount,
-      createdAt: current.createdAt,
+    const nextUpdates: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
-    if (nextQuestionItems !== undefined) {
-      payload.questionItems = nextQuestionItems;
+    const localPatch: Partial<Period> = {};
+
+    if (patch.name !== undefined) {
+      nextUpdates.name = patch.name.trim();
+      localPatch.name = patch.name.trim();
     }
-    if (nextAllowRaters !== undefined) {
-      payload.allowMemberSeeRaters = Boolean(nextAllowRaters);
+    if (patch.isOpen !== undefined) {
+      nextUpdates.isOpen = patch.isOpen;
+      localPatch.isOpen = patch.isOpen;
     }
-    if (nextRaterTemplate !== undefined) {
-      payload.raterReminderTemplate = nextRaterTemplate;
+    if (patch.deadline !== undefined) {
+      nextUpdates.deadline = patch.deadline.trim();
+      localPatch.deadline = patch.deadline.trim();
     }
-    await setDoc(periodRef, payload);
+    if (patch.questionItems !== undefined) {
+      const synced = syncLegacyPeriodFields(patch.questionItems);
+      nextUpdates.questionItems = patch.questionItems;
+      nextUpdates.questions = synced.questions;
+      nextUpdates.openQuestion = synced.openQuestion;
+      localPatch.questionItems = patch.questionItems;
+      localPatch.questions = synced.questions;
+      localPatch.openQuestion = synced.openQuestion;
+    } else {
+      if (patch.questions !== undefined) {
+        nextUpdates.questions = patch.questions;
+        localPatch.questions = patch.questions;
+      }
+      if (patch.openQuestion !== undefined) {
+        nextUpdates.openQuestion = patch.openQuestion.trim();
+        localPatch.openQuestion = patch.openQuestion.trim();
+      }
+    }
+    if (patch.allowMemberSeeRaters !== undefined) {
+      nextUpdates.allowMemberSeeRaters = Boolean(patch.allowMemberSeeRaters);
+      localPatch.allowMemberSeeRaters = Boolean(patch.allowMemberSeeRaters);
+    }
+    if (patch.raterReminderTemplate !== undefined) {
+      const cleanTpl = patch.raterReminderTemplate.trim().slice(0, 600);
+      nextUpdates.raterReminderTemplate = cleanTpl;
+      localPatch.raterReminderTemplate = cleanTpl;
+    }
+
+    await updateDoc(periodRef, nextUpdates);
+    return localPatch;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `periods/${periodId}`);
   }
@@ -560,54 +563,29 @@ export async function loadAdminDashboardData(periodId: string): Promise<AdminDas
   }
 }
 
-export async function syncPortalsForPeriod(
-  periodId: string,
-  members: AdminMember[],
-  assignments: Assignment[],
-  responses: AssessmentResponse[],
-  staleCodeHashesToDelete: string[] = []
-): Promise<void> {
+async function syncAffectedPortalsForPeriod(params: {
+  periodId: string;
+  members: AdminMember[];
+  assignments: Assignment[];
+  responses: AssessmentResponse[];
+  portalMemberIds: Set<string>;
+  progressMemberIds: Set<string>;
+  raterListMemberIds: Set<string>;
+  staleCodeHashesToDelete?: string[];
+}): Promise<void> {
+  const {
+    periodId,
+    members,
+    assignments,
+    responses,
+    portalMemberIds,
+    progressMemberIds,
+    raterListMemberIds,
+    staleCodeHashesToDelete = [],
+  } = params;
+
   const memberById = new Map<string, AdminMember>();
   members.forEach((m) => memberById.set(m.id, m));
-
-  const assignmentsByEvaluator = new Map<string, PortalAssignmentItem[]>();
-  for (const asg of assignments) {
-    const evaluatee = memberById.get(asg.evaluateeId);
-    if (!evaluatee) continue;
-    const list = assignmentsByEvaluator.get(asg.evaluatorId) ?? [];
-    list.push({
-      assignmentId: asg.id,
-      evaluateeId: evaluatee.id,
-      evaluateeName: evaluatee.name,
-      evaluateeRole: evaluatee.role,
-      evaluateeDept: evaluatee.department,
-      evaluateeDivision: evaluatee.division,
-      relationship: asg.relationship,
-    });
-    assignmentsByEvaluator.set(asg.evaluatorId, list);
-  }
-
-  const ratersByEvaluatee = new Map<string, RaterListItem[]>();
-  for (const asg of assignments) {
-    const evaluator = memberById.get(asg.evaluatorId);
-    const evaluatee = memberById.get(asg.evaluateeId);
-    if (!evaluator || !evaluatee) continue;
-    const rawWa = normalizeWhatsapp(evaluator.whatsapp);
-    const list = ratersByEvaluatee.get(asg.evaluateeId) ?? [];
-    list.push({
-      assignmentId: asg.id,
-      name: evaluator.name,
-      whatsapp: isValidWhatsapp(rawWa) ? rawWa : '',
-    });
-    ratersByEvaluatee.set(asg.evaluateeId, list);
-  }
-
-  const submittedByEvaluator = new Map<string, string[]>();
-  for (const resp of responses) {
-    const list = submittedByEvaluator.get(resp.evaluatorId) ?? [];
-    list.push(resp.assignmentId);
-    submittedByEvaluator.set(resp.evaluatorId, list);
-  }
 
   const validHashes = new Set(members.map((m) => m.codeHash));
   const ops: Array<(batch: WriteBatch) => void> = [];
@@ -622,79 +600,145 @@ export async function syncPortalsForPeriod(
     }
   }
 
+  // Only index assignments/responses if we actually need to write at least one doc
+  const needPortal = portalMemberIds.size > 0 || progressMemberIds.size > 0;
+  const needRater = raterListMemberIds.size > 0;
+
+  const assignmentsByEvaluator = new Map<string, PortalAssignmentItem[]>();
+  const ratersByEvaluatee = new Map<string, RaterListItem[]>();
+  const submittedByEvaluator = new Map<string, string[]>();
+
+  if (needPortal || needRater) {
+    for (const asg of assignments) {
+      if (needPortal && (portalMemberIds.has(asg.evaluatorId) || progressMemberIds.has(asg.evaluatorId))) {
+        const evaluatee = memberById.get(asg.evaluateeId);
+        if (evaluatee) {
+          const list = assignmentsByEvaluator.get(asg.evaluatorId) ?? [];
+          list.push({
+            assignmentId: asg.id,
+            evaluateeId: evaluatee.id,
+            evaluateeName: evaluatee.name,
+            evaluateeRole: evaluatee.role,
+            evaluateeDept: evaluatee.department,
+            evaluateeDivision: evaluatee.division,
+            relationship: asg.relationship,
+          });
+          assignmentsByEvaluator.set(asg.evaluatorId, list);
+        }
+      }
+      if (needRater && raterListMemberIds.has(asg.evaluateeId)) {
+        const evaluator = memberById.get(asg.evaluatorId);
+        const evaluatee = memberById.get(asg.evaluateeId);
+        if (evaluator && evaluatee) {
+          const rawWa = normalizeWhatsapp(evaluator.whatsapp);
+          const list = ratersByEvaluatee.get(asg.evaluateeId) ?? [];
+          list.push({
+            assignmentId: asg.id,
+            name: evaluator.name,
+            whatsapp: isValidWhatsapp(rawWa) ? rawWa : '',
+          });
+          ratersByEvaluatee.set(asg.evaluateeId, list);
+        }
+      }
+    }
+  }
+
+  if (progressMemberIds.size > 0) {
+    for (const resp of responses) {
+      if (!progressMemberIds.has(resp.evaluatorId)) continue;
+      const list = submittedByEvaluator.get(resp.evaluatorId) ?? [];
+      list.push(resp.assignmentId);
+      submittedByEvaluator.set(resp.evaluatorId, list);
+    }
+  }
+
   for (const m of members) {
-    const peerList = (assignmentsByEvaluator.get(m.id) ?? []).sort((a, b) =>
-      a.evaluateeName.localeCompare(b.evaluateeName, 'id')
-    );
-    const allowedIds = peerList.map((p) => p.assignmentId);
-    const submittedIds = Array.from(
-      new Set((submittedByEvaluator.get(m.id) ?? []).filter((id) => allowedIds.includes(id)))
-    );
-    const raterList = (ratersByEvaluatee.get(m.id) ?? []).sort((a, b) =>
-      a.name.localeCompare(b.name, 'id')
-    );
+    const doPortal = portalMemberIds.has(m.id);
+    const doProgress = progressMemberIds.has(m.id);
+    const doRater = raterListMemberIds.has(m.id);
+    if (!doPortal && !doProgress && !doRater) continue;
 
-    const portalRef = doc(db, 'periods', periodId, 'member_portals', m.codeHash);
-    const progressRef = doc(db, 'periods', periodId, 'portal_progress', m.codeHash);
-    const raterListRef = doc(db, 'periods', periodId, 'rater_lists', m.codeHash);
-
-    const ownWaRaw = normalizeWhatsapp(m.whatsapp);
-    const ownWa = isValidWhatsapp(ownWaRaw) ? ownWaRaw : '';
+    const peerList =
+      doPortal || doProgress
+        ? (assignmentsByEvaluator.get(m.id) ?? []).sort((a, b) =>
+            a.evaluateeName.localeCompare(b.evaluateeName, 'id')
+          )
+        : [];
+    const allowedIds = doPortal || doProgress ? peerList.map((p) => p.assignmentId) : [];
 
     ops.push((batch) => {
-      batch.set(portalRef, {
-        evaluatorId: m.id,
-        evaluatorName: m.name,
-        role: m.role,
-        department: m.department,
-        division: m.division,
-        ...(ownWa ? { whatsapp: ownWa } : {}),
-        active: m.active,
-        allowedAssignmentIds: allowedIds,
-        assignments: peerList,
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(progressRef, {
-        submittedIds,
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(raterListRef, {
-        raters: raterList,
-        updatedAt: serverTimestamp(),
-      });
+      if (doPortal) {
+        const ownWaRaw = normalizeWhatsapp(m.whatsapp);
+        const ownWa = isValidWhatsapp(ownWaRaw) ? ownWaRaw : '';
+        batch.set(doc(db, 'periods', periodId, 'member_portals', m.codeHash), {
+          evaluatorId: m.id,
+          evaluatorName: m.name,
+          role: m.role,
+          department: m.department,
+          division: m.division,
+          ...(ownWa ? { whatsapp: ownWa } : {}),
+          active: m.active,
+          allowedAssignmentIds: allowedIds,
+          assignments: peerList,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (doProgress) {
+        const submittedIds = Array.from(
+          new Set((submittedByEvaluator.get(m.id) ?? []).filter((id) => allowedIds.includes(id)))
+        );
+        batch.set(doc(db, 'periods', periodId, 'portal_progress', m.codeHash), {
+          submittedIds,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (doRater) {
+        const raterList = (ratersByEvaluatee.get(m.id) ?? []).sort((a, b) =>
+          a.name.localeCompare(b.name, 'id')
+        );
+        batch.set(doc(db, 'periods', periodId, 'rater_lists', m.codeHash), {
+          raters: raterList,
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
   }
 
-  await commitBatched(ops);
+  if (ops.length > 0) {
+    await commitBatched(ops);
+  }
 }
 
-async function updatePeriodCounts(periodId: string, memberCount: number, assignmentCount: number): Promise<void> {
-  const ref = doc(db, 'periods', periodId);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) return;
-  const current = snap.data() as Period;
-  const payload: Record<string, unknown> = {
-    id: current.id,
-    name: current.name,
-    isOpen: current.isOpen,
-    deadline: current.deadline,
-    questions: current.questions,
-    openQuestion: current.openQuestion,
+export async function syncPortalsForPeriod(
+  periodId: string,
+  members: AdminMember[],
+  assignments: Assignment[],
+  responses: AssessmentResponse[],
+  staleCodeHashesToDelete: string[] = []
+): Promise<void> {
+  const allIds = new Set(members.map((m) => m.id));
+  await syncAffectedPortalsForPeriod({
+    periodId,
+    members,
+    assignments,
+    responses,
+    portalMemberIds: allIds,
+    progressMemberIds: allIds,
+    raterListMemberIds: allIds,
+    staleCodeHashesToDelete,
+  });
+}
+
+async function updatePeriodCounts(
+  periodId: string,
+  memberCount: number,
+  assignmentCount: number
+): Promise<void> {
+  await updateDoc(doc(db, 'periods', periodId), {
     memberCount,
     assignmentCount,
-    createdAt: current.createdAt,
     updatedAt: serverTimestamp(),
-  };
-  if (current.questionItems !== undefined) {
-    payload.questionItems = current.questionItems;
-  }
-  if (current.allowMemberSeeRaters !== undefined) {
-    payload.allowMemberSeeRaters = current.allowMemberSeeRaters;
-  }
-  if (current.raterReminderTemplate !== undefined) {
-    payload.raterReminderTemplate = current.raterReminderTemplate;
-  }
-  await setDoc(ref, payload);
+  });
 }
 
 // ============================================================
@@ -708,7 +752,7 @@ export async function importMembersFromPreview(params: {
   existingAssignments: Assignment[];
   existingResponses: AssessmentResponse[];
   replaceExisting: boolean;
-}): Promise<void> {
+}): Promise<{ nextMembers: AdminMember[]; nextAssignments: Assignment[] }> {
   const { periodId, rows, existingMembers, existingAssignments, existingResponses, replaceExisting } = params;
   const validRows = rows.filter((r) => r.errors.length === 0);
   const existingById = new Map<string, AdminMember>();
@@ -739,23 +783,19 @@ export async function importMembersFromPreview(params: {
 
   const ops: Array<(batch: WriteBatch) => void> = [];
   const staleHashes: string[] = [];
+  const portalIds = new Set<string>();
+  const progressIds = new Set<string>();
+  const raterListIds = new Set<string>();
+  const changedProfileIds = new Set<string>();
+  const changedRaterInfoIds = new Set<string>();
 
   if (replaceExisting) {
     for (const old of existingMembers) {
       staleHashes.push(old.codeHash);
-      // Do not queue a delete for an ID that is immediately overwritten below
-      // to avoid delete+set rule mismatches across chunked batches.
       if (!incomingById.has(old.id)) {
         ops.push((batch) => {
           batch.delete(doc(db, 'periods', periodId, 'admin_members', old.id));
         });
-      }
-    }
-  } else {
-    for (const [id, incomingMember] of incomingById.entries()) {
-      const old = existingById.get(id);
-      if (old && old.codeHash !== incomingMember.codeHash) {
-        staleHashes.push(old.codeHash);
       }
     }
   }
@@ -766,8 +806,49 @@ export async function importMembersFromPreview(params: {
       nextMap.set(old.id, old);
     }
   }
+
   for (const memberObj of incomingById.values()) {
     nextMap.set(memberObj.id, memberObj);
+    const old = existingById.get(memberObj.id);
+    const unchanged =
+      !replaceExisting &&
+      old &&
+      old.code === memberObj.code &&
+      old.codeHash === memberObj.codeHash &&
+      old.name === memberObj.name &&
+      old.role === memberObj.role &&
+      old.department === memberObj.department &&
+      old.division === memberObj.division &&
+      old.email === memberObj.email &&
+      (old.whatsapp ?? '') === (memberObj.whatsapp ?? '') &&
+      old.active === memberObj.active;
+
+    if (unchanged) continue;
+
+    if (!old || old.codeHash !== memberObj.codeHash || replaceExisting) {
+      if (old && old.codeHash !== memberObj.codeHash) {
+        staleHashes.push(old.codeHash);
+      }
+      portalIds.add(memberObj.id);
+      progressIds.add(memberObj.id);
+      raterListIds.add(memberObj.id);
+    } else {
+      portalIds.add(memberObj.id);
+    }
+
+    if (
+      !old ||
+      old.name !== memberObj.name ||
+      old.role !== memberObj.role ||
+      old.department !== memberObj.department ||
+      old.division !== memberObj.division
+    ) {
+      changedProfileIds.add(memberObj.id);
+    }
+    if (!old || old.name !== memberObj.name || (old.whatsapp ?? '') !== (memberObj.whatsapp ?? '')) {
+      changedRaterInfoIds.add(memberObj.id);
+    }
+
     ops.push((batch) => {
       batch.set(doc(db, 'periods', periodId, 'admin_members', memberObj.id), {
         id: memberObj.id,
@@ -780,21 +861,30 @@ export async function importMembersFromPreview(params: {
         email: memberObj.email,
         whatsapp: memberObj.whatsapp ?? '',
         active: true,
-        createdAt: existingById.get(memberObj.id)?.createdAt ?? serverTimestamp(),
+        createdAt: old?.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     });
   }
 
-  const nextMembers = Array.from(nextMap.values());
+  const nextMembers = Array.from(nextMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  const nextAssignments = replaceExisting ? [] : existingAssignments;
+
+  if (!replaceExisting) {
+    for (const asg of nextAssignments) {
+      if (changedProfileIds.has(asg.evaluateeId)) portalIds.add(asg.evaluatorId);
+      if (changedRaterInfoIds.has(asg.evaluatorId)) raterListIds.add(asg.evaluateeId);
+    }
+  }
 
   try {
-    await commitBatched(ops);
+    if (ops.length > 0) {
+      await commitBatched(ops);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/admin_members`);
   }
 
-  const nextAssignments = replaceExisting ? [] : existingAssignments;
   if (replaceExisting && existingAssignments.length > 0) {
     try {
       await commitBatched(
@@ -808,16 +898,29 @@ export async function importMembersFromPreview(params: {
   }
 
   try {
-    await syncPortalsForPeriod(periodId, nextMembers, nextAssignments, existingResponses, staleHashes);
+    await syncAffectedPortalsForPeriod({
+      periodId,
+      members: nextMembers,
+      assignments: nextAssignments,
+      responses: existingResponses,
+      portalMemberIds: portalIds,
+      progressMemberIds: progressIds,
+      raterListMemberIds: raterListIds,
+      staleCodeHashesToDelete: staleHashes,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/member_portals`);
   }
 
-  try {
-    await updatePeriodCounts(periodId, nextMembers.length, nextAssignments.length);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `periods/${periodId}`);
+  if (nextMembers.length !== existingMembers.length || nextAssignments.length !== existingAssignments.length) {
+    try {
+      await updatePeriodCounts(periodId, nextMembers.length, nextAssignments.length);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `periods/${periodId}`);
+    }
   }
+
+  return { nextMembers, nextAssignments };
 }
 
 export async function importAssignmentsFromPreview(params: {
@@ -827,18 +930,27 @@ export async function importAssignmentsFromPreview(params: {
   existingAssignments: Assignment[];
   existingResponses: AssessmentResponse[];
   replaceExisting: boolean;
-}): Promise<void> {
+}): Promise<Assignment[]> {
   const { periodId, rows, members, existingAssignments, existingResponses, replaceExisting } = params;
   const validRows = rows.filter((r) => r.errors.length === 0 && r.evaluatorId && r.evaluateeId && r.normalizedRole);
 
   const memberById = new Map<string, AdminMember>();
   members.forEach((m) => memberById.set(m.id, m));
 
+  const existingById = new Map<string, Assignment>();
+  for (const old of existingAssignments) {
+    existingById.set(old.id, old);
+  }
+
   const ops: Array<(batch: WriteBatch) => void> = [];
   const nextMap = new Map<string, Assignment>();
+  const affectedPortalIds = new Set<string>();
+  const affectedRaterListIds = new Set<string>();
 
   if (replaceExisting) {
     for (const old of existingAssignments) {
+      affectedPortalIds.add(old.evaluatorId);
+      affectedRaterListIds.add(old.evaluateeId);
       ops.push((batch) => {
         batch.delete(doc(db, 'periods', periodId, 'assignments', old.id));
       });
@@ -854,6 +966,7 @@ export async function importAssignmentsFromPreview(params: {
     const evaluatee = memberById.get(row.evaluateeId!);
     if (!evaluator || !evaluatee) continue;
     const id = await makeAssignmentId(evaluator.id, evaluatee.id);
+    const old = existingById.get(id);
     const asg: Assignment = {
       id,
       evaluatorId: evaluator.id,
@@ -861,8 +974,20 @@ export async function importAssignmentsFromPreview(params: {
       evaluateeId: evaluatee.id,
       evaluateeName: evaluatee.name,
       relationship: row.normalizedRole!,
+      createdAt: old?.createdAt,
     };
     nextMap.set(id, asg);
+
+    const unchanged =
+      !replaceExisting &&
+      old &&
+      old.relationship === asg.relationship &&
+      old.evaluatorName === asg.evaluatorName &&
+      old.evaluateeName === asg.evaluateeName;
+    if (unchanged) continue;
+
+    affectedPortalIds.add(evaluator.id);
+    affectedRaterListIds.add(evaluatee.id);
     ops.push((batch) => {
       batch.set(doc(db, 'periods', periodId, 'assignments', id), {
         id,
@@ -871,20 +996,36 @@ export async function importAssignmentsFromPreview(params: {
         evaluateeId: asg.evaluateeId,
         evaluateeName: asg.evaluateeName,
         relationship: asg.relationship,
-        createdAt: serverTimestamp(),
+        createdAt: old?.createdAt ?? serverTimestamp(),
       });
     });
   }
 
-  const nextAssignments = Array.from(nextMap.values());
+  const nextAssignments = Array.from(nextMap.values()).sort((a, b) =>
+    a.evaluatorName.localeCompare(b.evaluatorName, 'id')
+  );
 
   try {
-    await commitBatched(ops);
-    await syncPortalsForPeriod(periodId, members, nextAssignments, existingResponses);
-    await updatePeriodCounts(periodId, members.length, nextAssignments.length);
+    if (ops.length > 0) {
+      await commitBatched(ops);
+    }
+    await syncAffectedPortalsForPeriod({
+      periodId,
+      members,
+      assignments: nextAssignments,
+      responses: existingResponses,
+      portalMemberIds: affectedPortalIds,
+      progressMemberIds: new Set<string>(),
+      raterListMemberIds: affectedRaterListIds,
+    });
+    if (nextAssignments.length !== existingAssignments.length) {
+      await updatePeriodCounts(periodId, members.length, nextAssignments.length);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/assignments`);
   }
+
+  return nextAssignments;
 }
 
 // ============================================================
@@ -907,7 +1048,7 @@ export async function saveMember(params: {
   allMembers: AdminMember[];
   allAssignments: Assignment[];
   allResponses: AssessmentResponse[];
-}): Promise<void> {
+}): Promise<AdminMember> {
   const { periodId, member, allMembers, allAssignments, allResponses } = params;
   const cleanCode = member.code.trim();
   if (!isValid5DigitCode(cleanCode)) {
@@ -924,48 +1065,102 @@ export async function saveMember(params: {
     throw new Error('Format nomor WhatsApp tidak valid. Contoh: 081234567890 atau 6281234567890.');
   }
 
-  const id = member.id || (await makeMemberId(member.name, member.email || cleanCode));
+  const cleanName = member.name.trim();
+  const cleanRole = member.role.trim();
+  const cleanDept = member.department.trim();
+  const cleanDiv = member.division.trim();
+  const cleanEmail = member.email.trim();
+
+  const id = member.id || (await makeMemberId(cleanName, cleanEmail || cleanCode));
   const existing = allMembers.find((m) => m.id === id);
   const codeHash = await hashMemberCode(periodId, cleanCode);
+
+  const updatedMember: AdminMember = {
+    id,
+    code: cleanCode,
+    codeHash,
+    name: cleanName,
+    role: cleanRole,
+    department: cleanDept,
+    division: cleanDiv,
+    email: cleanEmail,
+    whatsapp: cleanWa,
+    active: member.active,
+    createdAt: existing?.createdAt,
+  };
+
+  // Skip no-op write if nothing changed
+  if (
+    existing &&
+    existing.code === updatedMember.code &&
+    existing.codeHash === updatedMember.codeHash &&
+    existing.name === updatedMember.name &&
+    existing.role === updatedMember.role &&
+    existing.department === updatedMember.department &&
+    existing.division === updatedMember.division &&
+    existing.email === updatedMember.email &&
+    (existing.whatsapp ?? '') === (updatedMember.whatsapp ?? '') &&
+    existing.active === updatedMember.active
+  ) {
+    return existing;
+  }
+
   const staleHashes = existing && existing.codeHash !== codeHash ? [existing.codeHash] : [];
+  const hashChanged = Boolean(!existing || existing.codeHash !== codeHash);
+  const profileChanged =
+    !existing ||
+    existing.name !== cleanName ||
+    existing.role !== cleanRole ||
+    existing.department !== cleanDept ||
+    existing.division !== cleanDiv;
+  const raterInfoChanged =
+    !existing || existing.name !== cleanName || (existing.whatsapp ?? '') !== cleanWa;
 
   try {
-    const memberRef = doc(db, 'periods', periodId, 'admin_members', id);
-    await setDoc(memberRef, {
+    await setDoc(doc(db, 'periods', periodId, 'admin_members', id), {
       id,
       code: cleanCode,
       codeHash,
-      name: member.name.trim(),
-      role: member.role.trim(),
-      department: member.department.trim(),
-      division: member.division.trim(),
-      email: member.email.trim(),
+      name: cleanName,
+      role: cleanRole,
+      department: cleanDept,
+      division: cleanDiv,
+      email: cleanEmail,
       whatsapp: cleanWa,
       active: member.active,
       createdAt: existing?.createdAt ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
-    const updatedMember: AdminMember = {
-      id,
-      code: cleanCode,
-      codeHash,
-      name: member.name.trim(),
-      role: member.role.trim(),
-      department: member.department.trim(),
-      division: member.division.trim(),
-      email: member.email.trim(),
-      whatsapp: cleanWa,
-      active: member.active,
-      createdAt: existing?.createdAt,
-    };
-
     const nextMembers = existing
       ? allMembers.map((m) => (m.id === id ? updatedMember : m))
       : [...allMembers, updatedMember];
 
-    await syncPortalsForPeriod(periodId, nextMembers, allAssignments, allResponses, staleHashes);
-    await updatePeriodCounts(periodId, nextMembers.length, allAssignments.length);
+    // Write ONLY affected member_portals, portal_progress, and rater_lists
+    const portalIds = new Set<string>([id]);
+    const progressIds = new Set<string>(hashChanged ? [id] : []);
+    const raterListIds = new Set<string>(hashChanged ? [id] : []);
+
+    for (const asg of allAssignments) {
+      if (profileChanged && asg.evaluateeId === id) portalIds.add(asg.evaluatorId);
+      if (raterInfoChanged && asg.evaluatorId === id) raterListIds.add(asg.evaluateeId);
+    }
+
+    await syncAffectedPortalsForPeriod({
+      periodId,
+      members: nextMembers,
+      assignments: allAssignments,
+      responses: allResponses,
+      portalMemberIds: portalIds,
+      progressMemberIds: progressIds,
+      raterListMemberIds: raterListIds,
+      staleCodeHashesToDelete: staleHashes,
+    });
+
+    if (!existing) {
+      await updatePeriodCounts(periodId, nextMembers.length, allAssignments.length);
+    }
+    return updatedMember;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/admin_members/${id}`);
   }
@@ -977,11 +1172,11 @@ export async function regenerateSingleMemberCode(params: {
   allMembers: AdminMember[];
   allAssignments: Assignment[];
   allResponses: AssessmentResponse[];
-}): Promise<string> {
+}): Promise<AdminMember> {
   const { periodId, targetMember, allMembers, allAssignments, allResponses } = params;
   const used = new Set(allMembers.map((m) => m.code));
   const newCode = generateRandom5DigitCode(used);
-  await saveMember({
+  const updated = await saveMember({
     periodId,
     member: {
       id: targetMember.id,
@@ -998,13 +1193,12 @@ export async function regenerateSingleMemberCode(params: {
     allAssignments,
     allResponses,
   });
-  // Clear email log so admin can immediately re-send the newly regenerated code
   try {
     await deleteDoc(doc(db, 'periods', periodId, 'email_logs', targetMember.id));
   } catch {
     // Ignore if log did not exist
   }
-  return newCode;
+  return updated;
 }
 
 export async function regenerateAllMemberCodes(params: {
@@ -1012,7 +1206,7 @@ export async function regenerateAllMemberCodes(params: {
   allMembers: AdminMember[];
   allAssignments: Assignment[];
   allResponses: AssessmentResponse[];
-}): Promise<void> {
+}): Promise<AdminMember[]> {
   const { periodId, allMembers, allAssignments, allResponses } = params;
   const usedCodes = new Set<string>();
   const staleHashes = allMembers.map((m) => m.codeHash);
@@ -1055,6 +1249,7 @@ export async function regenerateAllMemberCodes(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/member_portals`);
   }
+  return nextMembers;
 }
 
 export async function saveEmailLog(params: {
@@ -1118,7 +1313,30 @@ export async function deleteSingleMember(params: {
     const nextMembers = allMembers.filter((m) => m.id !== targetMember.id);
     const nextAssignments = allAssignments.filter((a) => !affectedIds.has(a.id));
     const nextResponses = allResponses.filter((r) => !affectedIds.has(r.assignmentId));
-    await syncPortalsForPeriod(periodId, nextMembers, nextAssignments, nextResponses, [targetMember.codeHash]);
+
+    const portalIds = new Set<string>();
+    const progressIds = new Set<string>();
+    const raterListIds = new Set<string>();
+    for (const asg of affectedAssignments) {
+      if (asg.evaluatorId !== targetMember.id) {
+        portalIds.add(asg.evaluatorId);
+        progressIds.add(asg.evaluatorId);
+      }
+      if (asg.evaluateeId !== targetMember.id) {
+        raterListIds.add(asg.evaluateeId);
+      }
+    }
+
+    await syncAffectedPortalsForPeriod({
+      periodId,
+      members: nextMembers,
+      assignments: nextAssignments,
+      responses: nextResponses,
+      portalMemberIds: portalIds,
+      progressMemberIds: progressIds,
+      raterListMemberIds: raterListIds,
+      staleCodeHashesToDelete: [targetMember.codeHash],
+    });
     await updatePeriodCounts(periodId, nextMembers.length, nextAssignments.length);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}/admin_members/${targetMember.id}`);
@@ -1246,13 +1464,17 @@ export async function addOrUpdateAssignment(params: {
   allMembers: AdminMember[];
   allAssignments: Assignment[];
   allResponses: AssessmentResponse[];
-}): Promise<void> {
+}): Promise<Assignment> {
   const { periodId, evaluator, evaluatee, relationship, allMembers, allAssignments, allResponses } = params;
   if (evaluator.id === evaluatee.id) {
     throw new Error('Penilai tidak boleh menilai diri sendiri.');
   }
   const id = await makeAssignmentId(evaluator.id, evaluatee.id);
   const existing = allAssignments.find((a) => a.id === id);
+
+  if (existing && existing.relationship === relationship) {
+    return existing;
+  }
 
   try {
     await setDoc(doc(db, 'periods', periodId, 'assignments', id), {
@@ -1279,8 +1501,21 @@ export async function addOrUpdateAssignment(params: {
       ? allAssignments.map((a) => (a.id === id ? nextObj : a))
       : [...allAssignments, nextObj];
 
-    await syncPortalsForPeriod(periodId, allMembers, nextAssignments, allResponses);
-    await updatePeriodCounts(periodId, allMembers.length, nextAssignments.length);
+    // Write ONLY the evaluator's portal and the evaluatee's rater_list
+    await syncAffectedPortalsForPeriod({
+      periodId,
+      members: allMembers,
+      assignments: nextAssignments,
+      responses: allResponses,
+      portalMemberIds: new Set<string>([evaluator.id]),
+      progressMemberIds: new Set<string>(),
+      raterListMemberIds: new Set<string>([evaluatee.id]),
+    });
+
+    if (!existing) {
+      await updatePeriodCounts(periodId, allMembers.length, nextAssignments.length);
+    }
+    return nextObj;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `periods/${periodId}/assignments/${id}`);
   }
@@ -1294,11 +1529,22 @@ export async function removeAssignment(params: {
   allResponses: AssessmentResponse[];
 }): Promise<void> {
   const { periodId, assignmentId, allMembers, allAssignments, allResponses } = params;
+  const target = allAssignments.find((a) => a.id === assignmentId);
   try {
     await deleteDoc(doc(db, 'periods', periodId, 'assignments', assignmentId));
     const nextAssignments = allAssignments.filter((a) => a.id !== assignmentId);
-    await syncPortalsForPeriod(periodId, allMembers, nextAssignments, allResponses);
-    await updatePeriodCounts(periodId, allMembers.length, nextAssignments.length);
+    await syncAffectedPortalsForPeriod({
+      periodId,
+      members: allMembers,
+      assignments: nextAssignments,
+      responses: allResponses,
+      portalMemberIds: target ? new Set<string>([target.evaluatorId]) : new Set<string>(),
+      progressMemberIds: new Set<string>(),
+      raterListMemberIds: target ? new Set<string>([target.evaluateeId]) : new Set<string>(),
+    });
+    if (target) {
+      await updatePeriodCounts(periodId, allMembers.length, nextAssignments.length);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `periods/${periodId}/assignments/${assignmentId}`);
   }
@@ -1378,13 +1624,92 @@ export interface MemberRatersFetchResult {
   status: RaterFetchStatus;
   rows: MemberRaterStatusRow[];
   message?: string;
+  fetchedAt?: number;
+  fromCache?: boolean;
 }
 
-/** Member fetch with explicit status so UI never hides Penilaiku when unsynced or blocked by rules */
+const RATERS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const RATERS_CACHE_PREFIX = 'ifl_raters_cache_v1_';
+const memRatersCache = new Map<string, { result: MemberRatersFetchResult; fetchedAt: number }>();
+
+function getRatersCacheKey(periodId: string, codeHash: string): string {
+  return `${RATERS_CACHE_PREFIX}${periodId}_${codeHash.slice(0, 20)}`;
+}
+
+function readRatersCache(periodId: string, codeHash: string): MemberRatersFetchResult | null {
+  const key = getRatersCacheKey(periodId, codeHash);
+  const now = Date.now();
+  const mem = memRatersCache.get(key);
+  if (mem && now - mem.fetchedAt < RATERS_CACHE_TTL_MS) {
+    return { ...mem.result, fetchedAt: mem.fetchedAt, fromCache: true };
+  }
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { result?: MemberRatersFetchResult; fetchedAt?: number };
+    if (
+      parsed?.result &&
+      parsed.result.status === 'ok' &&
+      typeof parsed.fetchedAt === 'number' &&
+      now - parsed.fetchedAt < RATERS_CACHE_TTL_MS
+    ) {
+      memRatersCache.set(key, { result: parsed.result, fetchedAt: parsed.fetchedAt });
+      return { ...parsed.result, fetchedAt: parsed.fetchedAt, fromCache: true };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeRatersCache(periodId: string, codeHash: string, result: MemberRatersFetchResult): number {
+  const fetchedAt = Date.now();
+  const key = getRatersCacheKey(periodId, codeHash);
+  const entry = { result, fetchedAt };
+  memRatersCache.set(key, entry);
+  try {
+    localStorage.setItem(key, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return fetchedAt;
+}
+
+export function clearMemberRatersCache(periodId?: string, codeHash?: string): void {
+  if (periodId && codeHash) {
+    const key = getRatersCacheKey(periodId, codeHash);
+    memRatersCache.delete(key);
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore
+    }
+    return;
+  }
+  memRatersCache.clear();
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(RATERS_CACHE_PREFIX)) keysToRemove.push(k);
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore
+  }
+}
+
+/** Member fetch with 5-minute cache & explicit status so UI never hides Penilaiku when unsynced or blocked by rules */
 export async function fetchMemberRatersStatusDetailed(
   periodId: string,
-  codeHash: string
+  codeHash: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<MemberRatersFetchResult> {
+  if (!options?.forceRefresh) {
+    const cached = readRatersCache(periodId, codeHash);
+    if (cached) return cached;
+  }
+
   try {
     const listSnap = await getDoc(doc(db, 'periods', periodId, 'rater_lists', codeHash));
     if (!listSnap.exists()) {
@@ -1417,10 +1742,12 @@ export async function fetchMemberRatersStatusDetailed(
       })
     );
 
-    return {
+    const payload: MemberRatersFetchResult = {
       status: 'ok',
       rows: results.sort((a, b) => a.name.localeCompare(b.name, 'id')),
     };
+    const fetchedAt = writeRatersCache(periodId, codeHash, payload);
+    return { ...payload, fetchedAt, fromCache: false };
   } catch (err) {
     const code = (err as { code?: string })?.code ?? '';
     const msg = err instanceof Error ? err.message : String(err);

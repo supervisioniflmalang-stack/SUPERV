@@ -226,12 +226,20 @@ service cloud.firestore {
       allow delete: if isPrimaryAdmin();
     }
 
-    // Global app settings (activePeriodId & branding logo; admin writes only)
+    // Global app settings (activePeriodId, branding logo, & version tags; admin writes only)
     match /settings/{settingId} {
-      allow get: if settingId == 'app' || settingId == 'branding';
+      allow get: if settingId == 'app' || settingId == 'branding' || settingId == 'versions';
       allow list: if false;
       allow create, update: if isAdmin() && (
         (settingId == 'app' && isValidAppSettings(incoming())) ||
+        (settingId == 'versions'
+          && incoming().keys().hasAll(['updatedAt'])
+          && incoming().keys().hasOnly(['copy', 'branding', 'appearance', 'photos', 'updatedAt'])
+          && (!('copy' in incoming()) || (incoming().copy is string && incoming().copy.size() <= 64))
+          && (!('branding' in incoming()) || (incoming().branding is string && incoming().branding.size() <= 64))
+          && (!('appearance' in incoming()) || (incoming().appearance is string && incoming().appearance.size() <= 64))
+          && (!('photos' in incoming()) || (incoming().photos is map && incoming().photos.size() <= 10))
+          && incoming().updatedAt == request.time) ||
         (settingId == 'branding'
           && incoming().keys().hasAll(['logoDataUrl', 'organizationName', 'updatedAt'])
           && incoming().keys().hasOnly([
@@ -251,7 +259,7 @@ service cloud.firestore {
           && (!('logoShowInPdfHeader' in incoming()) || incoming().logoShowInPdfHeader is bool)
           && incoming().updatedAt == request.time)
       );
-      allow delete: if isAdmin() && (settingId == 'app' || settingId == 'branding');
+      allow delete: if isAdmin() && (settingId == 'app' || settingId == 'branding' || settingId == 'versions');
     }
 
     // Global appearance theme & uploaded background photos (public get for allowed doc IDs, admin writes only)

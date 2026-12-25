@@ -1,3 +1,4 @@
+import { TermRaportPicker } from './TermRaportPicker';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   ArrowLeft,
@@ -16,7 +17,6 @@ import {
   Settings,
   Type,
   Users,
-  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { DEFAULT_PERIOD_NAME } from '../../lib/constants';
@@ -32,6 +32,7 @@ import {
 } from '../../lib/firestoreService';
 import type { AdminDashboardData, Period } from '../../lib/types';
 import { BrandLogo } from '../BrandLogo';
+import { Modal } from '../Modal';
 import { AppBootSkeleton, ContentCardSkeleton } from '../Skeleton';
 import { FloatingBottomTabBar, type SlidingTabItem } from '../SlidingTabBar';
 import { AdminAppearanceTab } from './AdminAppearanceTab';
@@ -148,6 +149,22 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
       setLoadingData(false);
     }
   }, []);
+
+  const patchDashboardData = useCallback(
+    (updater: (prev: AdminDashboardData) => AdminDashboardData) => {
+      setDashboardData((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        if (next.period !== prev.period) {
+          setPeriods((prevList) =>
+            prevList.map((p) => (p.id === next.period.id ? next.period : p))
+          );
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!authReady || !user || !isAdmin) return;
@@ -472,12 +489,13 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
                   <label htmlFor="first-period-name" className="block text-[14px] font-semibold text-[#334E68] mb-2">
                     Nama periode
                   </label>
+                  <TermRaportPicker value={firstPeriodName} onChange={setFirstPeriodName} />
                   <input
                     id="first-period-name"
                     required
                     value={firstPeriodName}
                     onChange={(e) => setFirstPeriodName(e.target.value)}
-                    placeholder="Contoh: Peer Assessment IFL - Periode 1"
+                    placeholder="Atau ketik nama sendiri"
                     className="ios-input"
                   />
                 </div>
@@ -524,6 +542,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
                   onSeedSample={handleSeedSample}
                   onGoToData={() => selectTab('members')}
                   onRefresh={() => refreshPeriod(dashboardData.period.id)}
+                  onPatchData={patchDashboardData}
                   onNotify={onNotify}
                 />
               )}
@@ -534,6 +553,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
                 <AdminResultsTab
                   data={dashboardData}
                   onRefresh={() => refreshPeriod(dashboardData.period.id)}
+                  onPatchData={patchDashboardData}
                   onNotify={onNotify}
                 />
               )}
@@ -549,6 +569,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
                   data={dashboardData}
                   initialSubTab={tab === 'assignments' ? 'assignments' : 'members'}
                   onRefresh={() => refreshPeriod(dashboardData.period.id)}
+                  onPatchData={patchDashboardData}
                   onResetAllDone={handleResetAllDone}
                   onNotify={onNotify}
                 />
@@ -560,6 +581,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
                   totalPeriodsCount={periods.length}
                   initialGroup={tab === 'periods' ? 'period' : 'all'}
                   onRefresh={() => refreshPeriod(dashboardData.period.id)}
+                  onPatchData={patchDashboardData}
                   onSwitchPeriod={handleSwitchPeriod}
                   onResetAllDone={handleResetAllDone}
                   onPeriodDeleted={handlePeriodDeleted}
@@ -588,89 +610,68 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
       )}
 
       {/* Mobile "Lainnya" Liquid Glass Bottom Sheet */}
-      {moreOpen && (
-        <div
-          className="md:hidden fixed inset-0 z-50 flex items-end bg-[#09182E]/40 animate-backdrop-fade"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Menu lainnya"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setMoreOpen(false);
-          }}
-        >
-          <div
-            className="w-full glass-modal animate-sheet-up rounded-t-[28px] p-5 pt-3 space-y-4"
-            style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom, 0px))' }}
-          >
-            <div className="w-10 h-1.5 rounded-full bg-[#0F2544]/20 mx-auto" aria-hidden="true" />
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-[20px] font-bold text-[#0F2544]">Menu Lainnya</h2>
+      <Modal
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title="Menu Lainnya"
+        size="md"
+        mobileOnly
+        footer={
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                onBackHome();
+              }}
+              className="ios-btn ios-btn-secondary w-full text-[15px]"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Portal Anggota</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="ios-btn ios-btn-danger w-full text-[15px]"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Keluar</span>
+            </button>
+          </div>
+        }
+      >
+        <div className="bg-white/60 rounded-[22px] divide-y divide-[#0F2544]/[0.08] overflow-hidden border border-[#0F2544]/10">
+          {NAV_ITEMS.filter((i) => MORE_KEYS.includes(i.key)).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.key;
+            return (
               <button
+                key={item.key}
                 type="button"
-                onClick={() => setMoreOpen(false)}
-                className="w-11 h-11 rounded-full flex items-center justify-center text-[#52637A] hover:bg-[#0F2544]/8 cursor-pointer press-scale"
-                aria-label="Tutup menu"
+                onClick={() => selectTab(item.key)}
+                className={`w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer press-scale ${
+                  active ? 'bg-[#ECFDF9]/85' : 'hover:bg-white/75'
+                }`}
               >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="bg-white/55 rounded-[22px] divide-y divide-[#0F2544]/[0.08] overflow-hidden border border-white/60">
-              {NAV_ITEMS.filter((i) => MORE_KEYS.includes(i.key)).map((item) => {
-                const Icon = item.icon;
-                const active = tab === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => selectTab(item.key)}
-                    className={`w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer press-scale ${
-                      active ? 'bg-[#ECFDF9]/80' : 'hover:bg-white/60'
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 ${
+                      active ? 'bg-[#0D9488] text-white' : 'bg-white/80 text-[#0F2544]'
                     }`}
                   >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div
-                        className={`w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 ${
-                          active ? 'bg-[#0D9488] text-white' : 'bg-white/65 text-[#0F2544]'
-                        }`}
-                      >
-                        <Icon className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[16px] font-semibold text-[#0F2544]">{item.label}</p>
-                        <p className="text-[13px] text-[#52637A] truncate">{item.description}</p>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-5 h-5 text-[#6B7C93] shrink-0" />
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  onBackHome();
-                }}
-                className="ios-btn ios-btn-secondary w-full text-[15px]"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Portal Anggota</span>
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[16px] font-semibold text-[#0F2544]">{item.label}</p>
+                    <p className="text-[13px] text-[#334E68] truncate">{item.description}</p>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-[#52637A] shrink-0" />
               </button>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="ios-btn ios-btn-danger w-full text-[15px]"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Keluar</span>
-              </button>
-            </div>
-          </div>
+            );
+          })}
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

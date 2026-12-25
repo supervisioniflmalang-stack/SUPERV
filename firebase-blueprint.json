@@ -425,7 +425,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSettings" },
-      "description": "Pengaturan aplikasi global (dokumen `app` menunjuk periode aktif)."
+      "description": "Pengaturan aplikasi global (dokumen `app` menunjuk periode aktif; dokumen `versions` menyimpan penanda versi cache teks, logo, tampilan, dan foto latar)."
     },
     "/site_copy/{docId}": {
       "schema": { "$ref": "#/entities/SiteCopy" },

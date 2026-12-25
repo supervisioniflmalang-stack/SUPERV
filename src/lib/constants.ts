@@ -1,9 +1,12 @@
+import { currentTermRaport, periodNameFor } from './termRaport';
+
 export const PRIMARY_ADMIN_EMAIL = 'supervisioniflmalang@gmail.com';
 export const DEFAULT_PERIOD_ID = 'periode-1';
-export const DEFAULT_PERIOD_NAME = 'Periode 1';
+const { startYear, no } = currentTermRaport();
+export const DEFAULT_PERIOD_NAME = periodNameFor(startYear, no);
 
 export const APP_TITLE = 'Portal Anggota IFL';
-export const DEFAULT_SUBTITLE = 'Periode 1';
+export const DEFAULT_SUBTITLE = DEFAULT_PERIOD_NAME;
 
 export const MEMBER_GREETING_TITLE = 'Halo, Leaders';
 export const MEMBER_INTRO_TEXT =

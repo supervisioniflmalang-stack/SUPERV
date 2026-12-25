@@ -1,18 +1,24 @@
 import {
+  Circle,
   Document,
   Font,
+  G,
   Image,
+  Line,
   Link,
   Page,
+  Path,
   pdf,
+  Rect,
   StyleSheet,
+  Svg,
   Text,
   View,
 } from '@react-pdf/renderer';
 import JSZip from 'jszip';
 import type { AppearancePdfOptions } from './appearanceService';
 import { DEFAULT_COPY_MAP } from './copyDefaults';
-import type { PublishedRaport } from './types';
+import { getAllPdfBackdrops, type PdfBackdropVariant } from './pdfBackdrop';
 import {
   formatRaportScore,
   formatWeightPct,
@@ -20,22 +26,34 @@ import {
   resolveLogoDisplayConfig,
   sanitizePdfFilename,
 } from './raportUtils';
+import type { PeerItemAverage, PublishedRaport } from './types';
+import { getInitials } from './utils';
 
-const IOS_BG = '#F2F2F7';
-const CARD_BG = '#FFFFFF';
-const CARD_SOFT = '#F7F8FB';
-const NAVY = '#0F2544';
-const TEAL = '#0D9488';
-const TEAL_DARK = '#0B6B63';
-const TEAL_LIGHT = '#ECFDF9';
-const TEAL_BORDER = '#99F6E4';
-const BLUE = '#2563EB';
-const SLATE = '#1E3454';
-const MUTED = '#2D435E';
-const HAIRLINE = '#D8E1EC';
-const AMBER_BG = '#FFFBEB';
-const AMBER_BORDER = '#FDE68A';
-const AMBER_TEXT = '#92400E';
+// Reference editorial palette
+const PAGE_BG = '#F2F2F2';
+const INK = '#1E1E1E';
+const INK_SOFT = '#3D3D3D';
+const INK_MUTED = '#595959';
+const NAVY = '#063A5E';
+const NAVY_TINT = '#DCE6EE';
+const PURPLE = '#BD5FC0';
+const PURPLE_DARK = '#8C358F';
+const PURPLE_TINT = '#F4E6F5';
+const RULE = '#C8CCD0';
+const RULE_LIGHT = '#D8DCE0';
+const WHITE_TRANSLUCENT = 'rgba(255, 255, 255, 0.78)';
+const AMBER_BG = '#FFF8E6';
+const AMBER_BORDER = '#E5C46D';
+const AMBER_INK = '#744A00';
+
+const A4_W = 595.28;
+const A4_H = 841.89;
+const PAD_X = 48;
+
+function getLocalFontUrl(filename: string): string {
+  const base = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  return `${base}/fonts/${filename}`;
+}
 
 let fontsInitialized = false;
 let activeFontFamily = 'Helvetica';
@@ -43,7 +61,7 @@ let activeFontFamily = 'Helvetica';
 async function canLoadFontUrl(url: string): Promise<boolean> {
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const timer = setTimeout(() => ctrl.abort(), 4000);
     const res = await fetch(url, { method: 'HEAD', signal: ctrl.signal });
     clearTimeout(timer);
     return res.ok;
@@ -56,35 +74,30 @@ export async function ensurePdfFonts(): Promise<string> {
   if (fontsInitialized) return activeFontFamily;
   fontsInitialized = true;
 
-  try {
-    Font.registerEmojiSource({
-      format: 'png',
-      url: 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/',
-    });
-  } catch {
-    // Safe fallback if emoji source registration fails
-  }
+  const regUrl = getLocalFontUrl('RedHatDisplay-Regular.ttf');
+  const medUrl = getLocalFontUrl('RedHatDisplay-Medium.ttf');
+  const boldUrl = getLocalFontUrl('RedHatDisplay-Bold.ttf');
 
-  const regularUrl =
-    'https://cdn.jsdelivr.net/gh/notofonts/latin-greek-cyrillic@main/fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf';
-  const boldUrl =
-    'https://cdn.jsdelivr.net/gh/notofonts/latin-greek-cyrillic@main/fonts/NotoSans/hinted/ttf/NotoSans-Bold.ttf';
-
-  const [hasReg, hasBold] = await Promise.all([
-    canLoadFontUrl(regularUrl),
+  const [hasReg, hasMed, hasBold] = await Promise.all([
+    canLoadFontUrl(regUrl),
+    canLoadFontUrl(medUrl),
     canLoadFontUrl(boldUrl),
   ]);
 
   if (hasReg && hasBold) {
     try {
+      const fonts: Array<{ src: string; fontWeight: number | 'normal' | 'bold' }> = [
+        { src: regUrl, fontWeight: 400 },
+        { src: boldUrl, fontWeight: 700 },
+      ];
+      if (hasMed) {
+        fonts.push({ src: medUrl, fontWeight: 500 });
+      }
       Font.register({
-        family: 'NotoSansIFL',
-        fonts: [
-          { src: regularUrl, fontWeight: 'normal' },
-          { src: boldUrl, fontWeight: 'bold' },
-        ],
+        family: 'RedHatDisplayIFL',
+        fonts,
       });
-      activeFontFamily = 'NotoSansIFL';
+      activeFontFamily = 'RedHatDisplayIFL';
     } catch {
       activeFontFamily = 'Helvetica';
     }
@@ -97,1128 +110,1896 @@ export async function ensurePdfFonts(): Promise<string> {
 }
 
 interface TocPages {
-  transparansi: number;
+  profil: number;
+  ringkasan: number;
+  aspek: number;
   pesan: number;
   lampiran: number;
+  penutup: number;
 }
 
 interface RaportDocumentProps {
   snapshot: PublishedRaport;
   fontFamily: string;
   tocPages: TocPages;
-  appearancePdf?: AppearancePdfOptions;
+  backdrops: Partial<Record<PdfBackdropVariant, string>>;
   pdfCopy?: Record<string, string>;
   onTrackPage?: (section: keyof TocPages, pageNumber: number) => void;
 }
 
-function createStyles(fontFamily: string, appearancePdf?: AppearancePdfOptions) {
-  const hasCoverBg = Boolean(appearancePdf?.coverBgJpeg);
-  const hasPageBg = Boolean(appearancePdf?.pageBgJpeg);
-  const alpha = Math.max(0.88, Math.min(0.98, appearancePdf?.cardOpacity ?? 0.90));
-  const radius = Math.max(12, Math.min(26, appearancePdf?.cardRadius ?? 18));
-  const smallRadius = Math.max(10, radius - 4);
-  const accent = appearancePdf?.accentHex ?? TEAL;
-  const accentDark = appearancePdf?.accentDarkHex ?? TEAL_DARK;
+function extractYear(periodName: string, publishedAt?: { toDate?: () => Date }): string {
+  const m = String(periodName ?? '').match(/\b(20\d{2}(?:\/20\d{2})?)\b/);
+  if (m) return m[1];
+  try {
+    const dt = publishedAt?.toDate ? publishedAt.toDate() : new Date();
+    if (dt && !Number.isNaN(dt.getTime())) return String(dt.getFullYear());
+  } catch {
+    // Fallback below
+  }
+  return String(new Date().getFullYear());
+}
 
-  const glassCardBg = hasPageBg ? `rgba(255, 255, 255, ${alpha.toFixed(2)})` : CARD_BG;
-  const coverGlassBg = hasCoverBg
-    ? `rgba(255, 255, 255, ${Math.min(0.96, alpha + 0.04).toFixed(2)})`
-    : CARD_BG;
-  const glassBorder = hasPageBg ? 'rgba(255, 255, 255, 0.92)' : HAIRLINE;
-  const coverBorder = hasCoverBg ? 'rgba(255, 255, 255, 0.94)' : HAIRLINE;
-  const softHeaderBg = hasPageBg
-    ? `rgba(241, 245, 249, ${Math.min(0.96, alpha + 0.06).toFixed(2)})`
-    : CARD_SOFT;
-  const navyGlassBg = hasPageBg || hasCoverBg ? 'rgba(12, 31, 58, 0.92)' : NAVY;
-  const subtleDivider = hasPageBg ? 'rgba(15, 37, 68, 0.16)' : HAIRLINE;
-  const rowDivider = hasPageBg ? 'rgba(15, 37, 68, 0.10)' : '#E2E8F0';
-  const msgSupBg = hasPageBg
-    ? `rgba(236, 253, 249, ${Math.min(0.96, alpha + 0.05).toFixed(2)})`
-    : TEAL_LIGHT;
-  const warnBg = hasPageBg
-    ? `rgba(255, 251, 235, ${Math.min(0.97, alpha + 0.06).toFixed(2)})`
-    : AMBER_BG;
+function formatPeriodLabel(periodName: string): string {
+  const clean = String(periodName ?? '').trim();
+  if (!clean) return 'Periode —';
+  return /^(periode|term)\b/i.test(clean) ? clean : `Periode ${clean}`;
+}
 
+function formatDateId(publishedAt?: { toDate?: () => Date }): string {
+  try {
+    const dt = publishedAt?.toDate ? publishedAt.toDate() : new Date();
+    return new Intl.DateTimeFormat('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(dt);
+  } catch {
+    return new Date().toLocaleDateString('id-ID');
+  }
+}
+
+function createStyles(fontFamily: string) {
   return StyleSheet.create({
-    pageBgImage: {
+    page: {
+      position: 'relative',
+      backgroundColor: PAGE_BG,
+      fontFamily,
+      color: INK,
+      paddingTop: 42,
+      paddingBottom: 52,
+      paddingHorizontal: PAD_X,
+    },
+    bgImage: {
       position: 'absolute',
       top: 0,
       left: 0,
-      width: 595.28,
-      height: 841.89,
+      width: A4_W,
+      height: A4_H,
     },
-    glassShadowWrap: {
-      position: 'relative',
+    // Minimal top-left brand header matching reference
+    brandBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+      marginBottom: 18,
     },
-    glassShadowLayer: {
-      position: 'absolute',
-      top: 4,
-      left: 2,
-      right: -2,
-      bottom: -4,
-      borderRadius: radius,
-      backgroundColor: 'rgba(15, 37, 68, 0.08)',
-    },
-    // Cover Page (clean iOS light / Liquid Glass canvas)
-    coverPage: {
-      fontFamily,
-      backgroundColor: IOS_BG,
-      paddingTop: 64,
-      paddingBottom: 42,
-      paddingHorizontal: 46,
-      justifyContent: 'space-between',
-    },
-    coverHeaderArea: {
-      marginBottom: 28,
-    },
-    coverLogoFallback: {
-      backgroundColor: NAVY,
+    brandLogoWrap: {
+      width: 24,
+      height: 24,
+      borderRadius: 5,
+      backgroundColor: '#FFFFFF',
+      alignItems: 'center',
       justifyContent: 'center',
-      alignItems: 'center',
-      marginBottom: 28,
+      padding: 2,
+      borderWidth: 0.5,
+      borderColor: RULE,
     },
-    coverLogoFallbackText: {
-      color: '#FFFFFF',
-      fontSize: 22,
-      fontWeight: 'bold',
-      letterSpacing: 1,
+    brandLogoImg: {
+      width: 20,
+      height: 20,
+      objectFit: 'contain',
     },
-    coverOrgLabel: {
-      fontSize: 10.5,
-      color: accentDark,
-      fontWeight: 'bold',
-      letterSpacing: 0.4,
-      marginBottom: 10,
-    },
-    coverDocTitle: {
-      fontSize: 16,
-      color: hasCoverBg ? SLATE : MUTED,
-      fontWeight: 'bold',
-      marginBottom: 10,
-    },
-    coverMemberHeroName: {
-      fontSize: 30,
-      fontWeight: 'bold',
-      color: NAVY,
-      lineHeight: 1.18,
-      marginBottom: 12,
-    },
-    coverPeriodPill: {
-      alignSelf: 'flex-start',
-      backgroundColor: coverGlassBg,
-      borderWidth: 1,
-      borderColor: coverBorder,
-      borderRadius: 999,
-      paddingVertical: 6,
-      paddingHorizontal: 14,
-      marginTop: 4,
-    },
-    coverPeriodPillText: {
-      fontSize: 10,
-      color: NAVY,
-      fontWeight: 'bold',
-    },
-    coverAccentLine: {
-      height: 3,
-      width: 56,
-      borderRadius: 999,
-      backgroundColor: accent,
-      marginBottom: 22,
-    },
-    coverMetaCard: {
-      backgroundColor: coverGlassBg,
-      borderRadius: radius,
-      borderWidth: 1.2,
-      borderColor: coverBorder,
-      paddingVertical: 10,
-      paddingHorizontal: 22,
-    },
-    coverMetaRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      paddingVertical: 12,
-      borderBottomWidth: 1,
-      borderBottomColor: rowDivider,
-    },
-    coverMetaRowLast: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      paddingVertical: 12,
-    },
-    coverMetaKey: {
-      fontSize: 10,
-      color: MUTED,
-      width: '34%',
-    },
-    coverMetaVal: {
+    brandName: {
       fontSize: 11,
-      color: NAVY,
-      fontWeight: 'bold',
-      width: '66%',
-      textAlign: 'right',
+      fontWeight: 500,
+      color: INK,
+      letterSpacing: 0.1,
     },
-    coverFooter: {
-      borderTopWidth: 1,
-      borderTopColor: subtleDivider,
-      paddingTop: 14,
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-    },
-    coverFooterText: {
-      fontSize: 9,
-      color: hasCoverBg ? SLATE : MUTED,
-    },
-
-    // Standard Content Page
-    page: {
-      fontFamily,
-      backgroundColor: IOS_BG,
-      paddingTop: 62,
-      paddingBottom: 52,
-      paddingHorizontal: 40,
-      color: NAVY,
-    },
-    header: {
-      position: 'absolute',
-      top: 20,
-      left: 40,
-      right: 40,
-      paddingBottom: 8,
-      borderBottomWidth: 1,
-      borderBottomColor: subtleDivider,
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-    },
-    headerLeft: {
-      fontSize: 8.5,
-      fontWeight: 'bold',
-      color: NAVY,
-    },
-    headerRight: {
-      fontSize: 8.5,
-      color: MUTED,
-    },
+    // Minimal page footer (>= 9pt)
     footer: {
       position: 'absolute',
-      bottom: 18,
-      left: 40,
-      right: 40,
-      paddingTop: 8,
-      borderTopWidth: 1,
-      borderTopColor: subtleDivider,
+      left: PAD_X,
+      right: PAD_X,
+      bottom: 20,
+      borderTopWidth: 0.6,
+      borderTopColor: 'rgba(30,30,30,0.16)',
+      paddingTop: 6,
       flexDirection: 'row',
-      justifyContent: 'space-between',
       alignItems: 'center',
+      justifyContent: 'space-between',
     },
     footerText: {
-      fontSize: 8,
-      color: hasPageBg ? SLATE : MUTED,
-    },
-
-    // Typography
-    sectionKicker: {
       fontSize: 9,
-      color: accentDark,
-      fontWeight: 'bold',
+      color: INK_MUTED,
+    },
+    footerPage: {
+      fontSize: 9.5,
+      fontWeight: 700,
+      color: INK,
+    },
+    // Headings & section dot bullets
+    pageTitle: {
+      fontSize: 29,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.12,
+      marginBottom: 10,
+    },
+    sectionBulletRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+      marginBottom: 9,
+    },
+    bulletDotNavy: {
+      width: 7.5,
+      height: 7.5,
+      borderRadius: 99,
+      backgroundColor: NAVY,
+    },
+    bulletDotPurple: {
+      width: 7.5,
+      height: 7.5,
+      borderRadius: 99,
+      backgroundColor: PURPLE,
+    },
+    sectionBulletText: {
+      fontSize: 12,
+      fontWeight: 700,
+      color: INK,
+    },
+    lead: {
+      fontSize: 11,
+      color: INK_SOFT,
+      lineHeight: 1.48,
+      marginBottom: 14,
+      maxWidth: 460,
+    },
+    // ===== PAGE 1: COVER (enlarged bold title matching reference) =====
+    coverWrap: {
+      flex: 1,
+      justifyContent: 'space-between',
+    },
+    coverHero: {
+      marginTop: 42,
+    },
+    coverTitleTop: {
+      fontSize: 60,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.0,
+      letterSpacing: -1.1,
+    },
+    coverYearRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 18,
+      marginTop: 6,
+      marginBottom: 22,
+    },
+    coverYear: {
+      fontSize: 60,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.0,
+      letterSpacing: -1.1,
+    },
+    coverSideText: {
+      flex: 1,
+      fontSize: 11,
+      color: INK_SOFT,
+      lineHeight: 1.45,
+      maxWidth: 235,
+      paddingTop: 6,
+    },
+    coverRule: {
+      width: 86,
+      height: 5,
+      backgroundColor: INK,
+      marginBottom: 12,
+    },
+    coverBottomCols: {
+      flexDirection: 'row',
+      gap: 32,
+      paddingBottom: 12,
+    },
+    coverCol: {
+      maxWidth: 230,
+    },
+    coverMetaLabel: {
+      fontSize: 9.5,
+      color: INK_SOFT,
       marginBottom: 3,
     },
-    sectionTitle: {
-      fontSize: 22,
-      fontWeight: 'bold',
-      color: NAVY,
-      marginBottom: 6,
+    coverMetaValue: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.25,
     },
-    sectionDesc: {
+    coverMetaSub: {
       fontSize: 9.5,
-      color: MUTED,
-      lineHeight: 1.5,
-      marginBottom: 16,
+      color: INK_SOFT,
+      marginTop: 2,
+      lineHeight: 1.35,
     },
-    subTitle: {
-      fontSize: 12,
-      fontWeight: 'bold',
-      color: NAVY,
-      marginBottom: 8,
-      marginTop: 12,
-    },
-    bodyText: {
-      fontSize: 9.5,
-      color: SLATE,
-      lineHeight: 1.5,
-    },
-
-    // TOC iOS Grouped Card
-    tocCard: {
-      backgroundColor: glassCardBg,
-      borderWidth: 1.2,
-      borderColor: glassBorder,
-      borderRadius: radius,
-      overflow: 'hidden',
-      marginTop: 4,
+    // ===== PAGE 2: DAFTAR ISI =====
+    tocTitle: {
+      fontSize: 30,
+      fontWeight: 700,
+      color: INK,
+      marginBottom: 18,
     },
     tocRow: {
       flexDirection: 'row',
-      justifyContent: 'space-between',
       alignItems: 'center',
-      paddingVertical: 16,
-      paddingHorizontal: 20,
-      borderBottomWidth: 1,
-      borderBottomColor: rowDivider,
-      textDecoration: 'none',
-    },
-    tocRowLast: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      paddingVertical: 16,
-      paddingHorizontal: 20,
-      textDecoration: 'none',
-    },
-    tocLeft: {
-      flexDirection: 'row',
-      alignItems: 'center',
+      paddingVertical: 13,
+      borderBottomWidth: 0.75,
+      borderBottomColor: RULE,
       gap: 12,
+    },
+    tocLabelWrap: {
       flex: 1,
-      paddingRight: 10,
-    },
-    tocIndexBadge: {
-      width: 28,
-      height: 28,
-      borderRadius: 9,
-      backgroundColor: TEAL_LIGHT,
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    tocNum: {
-      fontSize: 10,
-      fontWeight: 'bold',
-      color: TEAL_DARK,
     },
     tocLabel: {
-      fontSize: 11.5,
-      fontWeight: 'bold',
-      color: NAVY,
+      fontSize: 12.5,
+      fontWeight: 700,
+      color: INK,
     },
-    tocDesc: {
-      fontSize: 8.5,
-      color: MUTED,
+    tocSub: {
+      fontSize: 9.5,
+      color: INK_MUTED,
       marginTop: 2,
     },
-    tocPagePill: {
-      backgroundColor: IOS_BG,
-      borderRadius: 999,
-      paddingVertical: 5,
-      paddingHorizontal: 11,
-    },
     tocPageNum: {
-      fontSize: 9.5,
-      fontWeight: 'bold',
-      color: NAVY,
+      fontSize: 12.5,
+      fontWeight: 700,
+      color: INK,
+      minWidth: 28,
+      textAlign: 'right',
     },
-
-    // Big Score Hero Card (Navy Glass)
-    scoreHero: {
-      backgroundColor: navyGlassBg,
-      borderRadius: radius,
-      borderWidth: hasPageBg ? 1.2 : 0,
-      borderColor: 'rgba(255, 255, 255, 0.28)',
-      paddingVertical: 22,
-      paddingHorizontal: 24,
+    tocNoteBand: {
+      marginTop: 'auto',
+      marginBottom: 12,
+      backgroundColor: NAVY,
+      borderRadius: 6,
+      paddingVertical: 16,
+      paddingHorizontal: 20,
+    },
+    tocNoteTitle: {
+      fontSize: 10,
+      fontWeight: 700,
+      color: '#F1CEF2',
+      textTransform: 'uppercase',
+      letterSpacing: 0.8,
+      marginBottom: 6,
+    },
+    tocNoteText: {
+      fontSize: 11,
+      color: '#FFFFFF',
+      lineHeight: 1.46,
+    },
+    // ===== PAGE 3: PROFIL (2-col message + portrait + ALL 3 components + big numbers) =====
+    profileTopRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'flex-start',
+      gap: 20,
+      marginBottom: 18,
+    },
+    profileLeftCol: {
+      flex: 1,
+      paddingTop: 2,
+    },
+    profileGreeting: {
+      fontSize: 11,
+      color: INK_SOFT,
+      lineHeight: 1.48,
+      marginBottom: 14,
+    },
+    profileMemberName: {
+      fontSize: 16,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.2,
+      marginBottom: 2,
+    },
+    profileMemberRole: {
+      fontSize: 10,
+      color: INK_SOFT,
+      lineHeight: 1.38,
+    },
+    portraitFrame: {
+      width: 152,
+      height: 186,
+      backgroundColor: '#23282D',
+      alignItems: 'center',
+      justifyContent: 'center',
+      position: 'relative',
+      overflow: 'hidden',
+    },
+    portraitInitials: {
+      fontSize: 48,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      letterSpacing: 2,
+    },
+    portraitRoleCaption: {
+      fontSize: 9,
+      color: 'rgba(255,255,255,0.82)',
+      marginTop: 7,
+      textTransform: 'uppercase',
+      letterSpacing: 1,
+    },
+    warnBox: {
+      paddingVertical: 9,
+      paddingHorizontal: 12,
+      borderRadius: 6,
+      backgroundColor: AMBER_BG,
+      borderWidth: 0.75,
+      borderColor: AMBER_BORDER,
+      marginBottom: 12,
+    },
+    warnText: {
+      fontSize: 9.5,
+      color: AMBER_INK,
+      lineHeight: 1.4,
+    },
+    miniBarItem: {
+      marginBottom: 10,
+    },
+    miniBarHead: {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
-      marginBottom: 14,
+      marginBottom: 3,
     },
-    scoreHeroLabel: {
-      fontSize: 9,
-      color: '#5EEAD4',
-      fontWeight: 'bold',
-      marginBottom: 4,
+    miniBarLabel: {
+      fontSize: 11,
+      fontWeight: 700,
+      color: INK,
     },
-    scoreHeroValue: {
-      fontSize: 34,
-      fontWeight: 'bold',
-      color: '#FFFFFF',
-      lineHeight: 1.05,
+    miniBarPct: {
+      fontSize: 10.5,
+      fontWeight: 700,
+      color: INK,
     },
-    scoreHeroSub: {
-      fontSize: 8.5,
-      color: '#CBD5E1',
-      marginTop: 6,
-      maxWidth: 300,
-    },
-    gradeBadge: {
-      backgroundColor: accent,
-      borderRadius: smallRadius,
-      paddingVertical: 12,
-      paddingHorizontal: 18,
-      alignItems: 'center',
-      minWidth: 116,
-    },
-    gradeBadgeLabel: {
-      fontSize: 8,
-      color: '#CCFBF1',
-      marginBottom: 2,
-    },
-    gradeBadgeValue: {
-      fontSize: 14,
-      fontWeight: 'bold',
-      color: '#FFFFFF',
-      textAlign: 'center',
-    },
-
-    // Warning Box
-    warningBox: {
-      backgroundColor: warnBg,
-      borderWidth: 1,
-      borderColor: AMBER_BORDER,
-      borderRadius: smallRadius,
-      padding: 12,
-      marginBottom: 14,
-    },
-    warningText: {
-      fontSize: 8.5,
-      color: AMBER_TEXT,
-      lineHeight: 1.45,
-    },
-
-    // Three Component Cards with horizontal bars
-    compRow: {
-      flexDirection: 'row',
-      gap: 10,
-      marginBottom: 14,
-    },
-    compCard: {
-      flex: 1,
-      backgroundColor: glassCardBg,
-      borderRadius: smallRadius,
-      borderWidth: 1.1,
-      borderColor: glassBorder,
-      padding: 14,
-    },
-    compTitle: {
-      fontSize: 9.5,
-      fontWeight: 'bold',
-      color: NAVY,
-      marginBottom: 2,
-    },
-    compWeight: {
-      fontSize: 8,
-      color: MUTED,
-      marginBottom: 10,
-    },
-    compValue: {
-      fontSize: 20,
-      fontWeight: 'bold',
-      color: NAVY,
-      marginBottom: 8,
-    },
-    barTrack: {
-      height: 7,
+    pillBarTrack: {
+      width: '100%',
+      height: 11,
       borderRadius: 999,
-      backgroundColor: '#E6EAF0',
+      backgroundColor: NAVY,
       overflow: 'hidden',
-      marginBottom: 8,
     },
-    compDetail: {
-      fontSize: 8,
-      color: MUTED,
-      lineHeight: 1.38,
+    pillBarFill: {
+      height: 11,
+      borderRadius: 999,
+      backgroundColor: PURPLE,
     },
-
-    // Formula Card
-    formulaCard: {
-      backgroundColor: glassCardBg,
-      borderWidth: 1.1,
-      borderColor: glassBorder,
-      borderRadius: smallRadius,
-      padding: 14,
-      marginBottom: 12,
+    bigNumbersRow: {
+      flexDirection: 'row',
+      gap: 28,
+      marginTop: 6,
+      marginBottom: 16,
+      paddingTop: 2,
     },
-    formulaTitle: {
-      fontSize: 9.5,
-      fontWeight: 'bold',
-      color: NAVY,
+    bigNumCol: {
+      flex: 1,
+    },
+    bigNumValue: {
+      fontSize: 40,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.04,
       marginBottom: 4,
     },
-    formulaText: {
-      fontSize: 8.5,
-      color: SLATE,
-      lineHeight: 1.5,
-    },
-
-    // Grouped Table Card
-    tableCard: {
-      backgroundColor: glassCardBg,
-      borderWidth: 1.1,
-      borderColor: glassBorder,
-      borderRadius: smallRadius,
-      overflow: 'hidden',
-      marginBottom: 10,
-    },
-    tHead: {
-      flexDirection: 'row',
-      backgroundColor: softHeaderBg,
-      paddingVertical: 8,
-      paddingHorizontal: 14,
-      borderBottomWidth: 1,
-      borderBottomColor: subtleDivider,
-    },
-    tHeadCell: {
-      fontSize: 8.5,
-      fontWeight: 'bold',
-      color: MUTED,
-    },
-    tRow: {
-      flexDirection: 'row',
-      paddingVertical: 8,
-      paddingHorizontal: 14,
-      borderTopWidth: 1,
-      borderTopColor: rowDivider,
-      alignItems: 'center',
-    },
-    tRowFirst: {
-      flexDirection: 'row',
-      paddingVertical: 8,
-      paddingHorizontal: 14,
-      alignItems: 'center',
-    },
-    tRowActive: {
-      flexDirection: 'row',
-      paddingVertical: 8,
-      paddingHorizontal: 14,
-      borderTopWidth: 1,
-      borderTopColor: TEAL_BORDER,
-      backgroundColor: msgSupBg,
-      alignItems: 'center',
-    },
-    tCell: {
-      fontSize: 9,
+    bigNumValuePurple: {
+      fontSize: 32,
+      fontWeight: 700,
       color: NAVY,
+      lineHeight: 1.12,
+      marginBottom: 4,
+    },
+    bigNumCaption: {
+      fontSize: 9.5,
+      color: INK_MUTED,
       lineHeight: 1.4,
     },
-    tCellRight: {
+    profileMetaRow: {
+      flexDirection: 'row',
+      borderTopWidth: 0.75,
+      borderTopColor: RULE,
+      paddingTop: 12,
+      gap: 14,
+    },
+    profileMetaItem: {
+      flex: 1,
+    },
+    metaLabel: {
       fontSize: 9,
-      color: NAVY,
-      fontWeight: 'bold',
-      textAlign: 'right',
+      color: INK_MUTED,
+      textTransform: 'uppercase',
+      letterSpacing: 0.5,
+      marginBottom: 2,
     },
-
-    // Message Cards
-    msgCardSuperior: {
-      backgroundColor: msgSupBg,
-      borderWidth: 1.1,
-      borderColor: TEAL_BORDER,
-      borderRadius: smallRadius,
-      padding: 15,
-      marginBottom: 14,
+    metaValue: {
+      fontSize: 10.5,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.3,
     },
-    msgCard: {
-      backgroundColor: glassCardBg,
-      borderWidth: 1.1,
-      borderColor: glassBorder,
-      borderRadius: smallRadius,
-      padding: 14,
-      marginBottom: 9,
+    // ===== PAGE 4: RINGKASAN KINERJA =====
+    compRow: {
+      marginBottom: 16,
     },
-    msgIndex: {
-      fontSize: 8.5,
-      fontWeight: 'bold',
-      color: accentDark,
-      marginBottom: 4,
+    compHeadRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 6,
+      gap: 12,
     },
-    msgBody: {
+    compLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      flex: 1,
+    },
+    circleIconPurple: {
+      width: 34,
+      height: 34,
+      borderRadius: 999,
+      backgroundColor: PURPLE,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    circleIconNavy: {
+      width: 34,
+      height: 34,
+      borderRadius: 999,
+      backgroundColor: NAVY,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    compTitle: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: INK,
+    },
+    compSubWeight: {
       fontSize: 9.5,
-      color: NAVY,
-      lineHeight: 1.55,
+      color: INK_MUTED,
+      marginTop: 1,
     },
-
-    // Attachment Card
-    linkCard: {
-      borderWidth: 1.1,
-      borderColor: glassBorder,
-      backgroundColor: glassCardBg,
-      borderRadius: smallRadius,
-      padding: 15,
+    compScoreBig: {
+      fontSize: 22,
+      fontWeight: 700,
+      color: INK,
+    },
+    pillBarTrackLarge: {
+      width: '100%',
+      height: 15,
+      borderRadius: 999,
+      backgroundColor: NAVY,
+      overflow: 'hidden',
+      marginBottom: 6,
+    },
+    pillBarFillLarge: {
+      height: 15,
+      borderRadius: 999,
+      backgroundColor: PURPLE,
+    },
+    compExplain: {
+      fontSize: 11,
+      color: INK_SOFT,
+      lineHeight: 1.44,
+    },
+    twoColInfoRow: {
+      flexDirection: 'row',
+      gap: 18,
+      marginTop: 8,
+      paddingTop: 14,
+      borderTopWidth: 0.75,
+      borderTopColor: RULE,
+    },
+    infoColLeft: {
+      flex: 1.08,
+    },
+    infoColRight: {
+      flex: 0.92,
+    },
+    formulaBox: {
+      backgroundColor: WHITE_TRANSLUCENT,
+      borderLeftWidth: 3.5,
+      borderLeftColor: NAVY,
+      padding: 12,
+      borderRadius: 4,
+    },
+    formulaLabel: {
+      fontSize: 9.5,
+      fontWeight: 700,
+      color: NAVY,
+      textTransform: 'uppercase',
+      letterSpacing: 0.6,
+      marginBottom: 5,
+    },
+    formulaText: {
+      fontSize: 11,
+      color: INK,
+      lineHeight: 1.44,
+    },
+    thresholdGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      marginTop: 6,
+    },
+    thresholdPill: {
+      paddingVertical: 4,
+      paddingHorizontal: 8,
+      borderRadius: 4,
+      backgroundColor: WHITE_TRANSLUCENT,
+      borderWidth: 0.6,
+      borderColor: RULE,
+      flexDirection: 'row',
+      gap: 4,
+      alignItems: 'center',
+    },
+    thresholdGrade: {
+      fontSize: 9.5,
+      fontWeight: 700,
+      color: NAVY,
+    },
+    thresholdMin: {
+      fontSize: 9,
+      color: INK_MUTED,
+    },
+    // ===== PAGE 5: RINCIAN PER ASPEK =====
+    legendRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 18,
       marginBottom: 10,
     },
-    linkCardTitle: {
-      fontSize: 10.5,
-      fontWeight: 'bold',
+    legendItem: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    legendDotPurple: {
+      width: 8,
+      height: 8,
+      borderRadius: 99,
+      backgroundColor: PURPLE,
+    },
+    legendDotNavy: {
+      width: 8,
+      height: 8,
+      borderRadius: 99,
+      backgroundColor: NAVY,
+    },
+    legendText: {
+      fontSize: 9.5,
+      color: INK_SOFT,
+      fontWeight: 500,
+    },
+    svgChartWrap: {
+      marginBottom: 14,
+      backgroundColor: 'rgba(255,255,255,0.46)',
+      borderRadius: 8,
+      paddingTop: 10,
+      paddingBottom: 6,
+      paddingHorizontal: 6,
+      borderWidth: 0.6,
+      borderColor: RULE_LIGHT,
+    },
+    // Horizontal fallback when >8 aspects so labels remain >= 11pt cleanly
+    hChartWrap: {
+      marginBottom: 14,
+    },
+    hBarRow: {
+      marginBottom: 9,
+    },
+    hBarLabelRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      marginBottom: 3,
+      gap: 8,
+    },
+    hBarLabel: {
+      fontSize: 11,
+      color: INK,
+      flex: 1,
+      lineHeight: 1.3,
+    },
+    hBarVal: {
+      fontSize: 10,
+      fontWeight: 700,
       color: NAVY,
     },
-    linkCardUrl: {
-      fontSize: 8.5,
-      color: accentDark,
-      textDecoration: 'underline',
-      marginTop: 5,
+    hBarTrack: {
+      width: '100%',
+      height: 10,
+      borderRadius: 999,
+      backgroundColor: NAVY_TINT,
+      overflow: 'hidden',
     },
-    linkCardMissing: {
+    hBarFillPurple: {
+      height: 10,
+      borderRadius: 999,
+      backgroundColor: PURPLE,
+    },
+    hBarFillNavy: {
+      height: 10,
+      borderRadius: 999,
+      backgroundColor: NAVY,
+    },
+    focusTwoCol: {
+      flexDirection: 'row',
+      gap: 22,
+      marginTop: 10,
+      paddingTop: 14,
+      borderTopWidth: 0.75,
+      borderTopColor: RULE,
+    },
+    focusCol: {
+      flex: 1,
+    },
+    focusHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      marginBottom: 8,
+    },
+    focusBigStat: {
+      fontSize: 26,
+      fontWeight: 700,
+      color: INK,
+    },
+    focusTitle: {
+      fontSize: 12,
+      fontWeight: 700,
+      color: INK,
+      marginBottom: 7,
+    },
+    focusItemRow: {
+      paddingVertical: 6,
+      borderBottomWidth: 0.6,
+      borderBottomColor: RULE_LIGHT,
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'flex-start',
+      gap: 8,
+    },
+    focusItemText: {
+      fontSize: 11,
+      color: INK_SOFT,
+      flex: 1,
+      lineHeight: 1.36,
+    },
+    focusScorePurple: {
+      fontSize: 11,
+      fontWeight: 700,
+      color: PURPLE_DARK,
+    },
+    focusScoreNavy: {
+      fontSize: 11,
+      fontWeight: 700,
+      color: NAVY,
+    },
+    // ===== PAGE 6: PESAN TEMAN (strictly anonymous 2-column grid) =====
+    supBlock: {
+      backgroundColor: WHITE_TRANSLUCENT,
+      borderLeftWidth: 3.5,
+      borderLeftColor: PURPLE,
+      paddingVertical: 11,
+      paddingHorizontal: 15,
+      marginBottom: 16,
+    },
+    supLabel: {
+      fontSize: 9.5,
+      fontWeight: 700,
+      color: PURPLE_DARK,
+      textTransform: 'uppercase',
+      letterSpacing: 0.7,
+      marginBottom: 4,
+    },
+    supText: {
+      fontSize: 11,
+      color: INK,
+      lineHeight: 1.48,
+    },
+    msgPairRow: {
+      flexDirection: 'row',
+      gap: 22,
+      marginBottom: 16,
+    },
+    msgCol: {
+      flex: 1,
+      borderBottomWidth: 0.6,
+      borderBottomColor: RULE_LIGHT,
+      paddingBottom: 11,
+    },
+    msgColSpacer: {
+      flex: 1,
+    },
+    msgBadgeRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: 6,
+    },
+    msgCirclePurple: {
+      width: 24,
+      height: 24,
+      borderRadius: 999,
+      backgroundColor: PURPLE,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    msgCircleNavy: {
+      width: 24,
+      height: 24,
+      borderRadius: 999,
+      backgroundColor: NAVY,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    msgCircleNum: {
       fontSize: 9,
-      color: MUTED,
+      fontWeight: 700,
+      color: '#FFFFFF',
     },
-
-    noteCard: {
-      backgroundColor: glassCardBg,
-      borderWidth: 1.1,
-      borderColor: glassBorder,
-      borderRadius: smallRadius,
-      padding: 14,
-      marginTop: 14,
+    msgMeta: {
+      fontSize: 10,
+      fontWeight: 700,
+      color: INK,
     },
-    noteText: {
-      fontSize: 8.5,
-      color: hasPageBg ? SLATE : MUTED,
+    msgBody: {
+      fontSize: 11,
+      color: INK_SOFT,
+      lineHeight: 1.48,
+    },
+    emptyBlock: {
+      paddingVertical: 16,
+      paddingHorizontal: 16,
+      backgroundColor: WHITE_TRANSLUCENT,
+      borderRadius: 6,
+      borderWidth: 0.6,
+      borderColor: RULE_LIGHT,
+    },
+    emptyText: {
+      fontSize: 11,
+      color: INK_MUTED,
+      lineHeight: 1.46,
+    },
+    // Attachments page
+    linkRow: {
+      paddingVertical: 12,
+      borderBottomWidth: 0.75,
+      borderBottomColor: RULE,
+    },
+    linkHead: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'baseline',
+      gap: 8,
+      marginBottom: 4,
+    },
+    linkTitle: {
+      fontSize: 12,
+      fontWeight: 700,
+      color: INK,
+      flex: 1,
+    },
+    linkScope: {
+      fontSize: 9,
+      fontWeight: 700,
+      color: NAVY,
+      textTransform: 'uppercase',
+    },
+    linkDesc: {
+      fontSize: 11,
+      color: INK_SOFT,
+      marginBottom: 3,
+      lineHeight: 1.42,
+    },
+    linkUrl: {
+      fontSize: 9.5,
+      color: PURPLE_DARK,
+      textDecoration: 'underline',
+    },
+    // ===== PAGE 7: PENUTUP =====
+    closingWrap: {
+      flex: 1,
+      justifyContent: 'flex-end',
+      paddingBottom: 28,
+    },
+    closingTitle: {
+      fontSize: 56,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.02,
+      letterSpacing: -0.9,
+      marginBottom: 14,
+    },
+    closingDesc: {
+      fontSize: 11.5,
+      color: INK_SOFT,
       lineHeight: 1.5,
+      maxWidth: 410,
+      marginBottom: 26,
+    },
+    closingHeading: {
+      fontSize: 15,
+      fontWeight: 700,
+      color: INK,
+      marginBottom: 14,
+    },
+    contactGrid: {
+      flexDirection: 'row',
+      gap: 20,
+      alignItems: 'flex-start',
+    },
+    contactItem: {
+      flex: 1,
+    },
+    contactIconCircle: {
+      width: 26,
+      height: 26,
+      borderRadius: 999,
+      backgroundColor: INK,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 7,
+    },
+    contactLabel: {
+      fontSize: 10,
+      fontWeight: 700,
+      color: INK,
+      marginBottom: 3,
+    },
+    contactValue: {
+      fontSize: 9.5,
+      color: INK_SOFT,
+      lineHeight: 1.4,
     },
   });
+}
+
+// Geometric diamond brand mark fallback matching reference ("Ginyard Inc." mark)
+function BrandMarkFallback() {
+  return (
+    <Svg width={15} height={15} viewBox="0 0 24 24">
+      <Path
+        d="M12 2L22 12L12 22L2 12L12 2Z"
+        stroke={NAVY}
+        strokeWidth={2.2}
+        fill="none"
+        strokeLinejoin="round"
+      />
+      <Path d="M12 6.5L17.5 12L12 17.5L6.5 12L12 6.5Z" fill={PURPLE} />
+    </Svg>
+  );
+}
+
+function TargetIconWhite() {
+  return (
+    <Svg width={16} height={16} viewBox="0 0 24 24">
+      <Circle cx={12} cy={12} r={8} stroke="#FFFFFF" strokeWidth={2} fill="none" />
+      <Circle cx={12} cy={12} r={4} stroke="#FFFFFF" strokeWidth={2} fill="none" />
+      <Circle cx={12} cy={12} r={1.6} fill="#FFFFFF" />
+    </Svg>
+  );
+}
+
+function CalendarIconWhite() {
+  return (
+    <Svg width={16} height={16} viewBox="0 0 24 24">
+      <Rect x={4} y={6} width={16} height={14} rx={2.5} stroke="#FFFFFF" strokeWidth={2} fill="none" />
+      <Path d="M4 10H20M8 4V7M16 4V7" stroke="#FFFFFF" strokeWidth={2} strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+function UsersIconWhite() {
+  return (
+    <Svg width={16} height={16} viewBox="0 0 24 24">
+      <Circle cx={9} cy={9} r={3.1} stroke="#FFFFFF" strokeWidth={2} fill="none" />
+      <Path d="M3.5 19C3.5 16.3 6 14.2 9 14.2C12 14.2 14.5 16.3 14.5 19" stroke="#FFFFFF" strokeWidth={2} strokeLinecap="round" fill="none" />
+      <Circle cx={16.5} cy={10} r={2.3} stroke="#FFFFFF" strokeWidth={1.8} fill="none" />
+      <Path d="M16.5 14.6C18.8 14.6 20.5 16.1 20.5 18.6" stroke="#FFFFFF" strokeWidth={1.8} strokeLinecap="round" fill="none" />
+    </Svg>
+  );
+}
+
+function TrendUpIconWhite() {
+  return (
+    <Svg width={15} height={15} viewBox="0 0 24 24">
+      <Path d="M12 18V6M6.5 11.5L12 6L17.5 11.5" stroke="#FFFFFF" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+    </Svg>
+  );
+}
+
+function FocusIconWhite() {
+  return (
+    <Svg width={15} height={15} viewBox="0 0 24 24">
+      <Path d="M12 6V18M6.5 12.5L12 18L17.5 12.5" stroke="#FFFFFF" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+    </Svg>
+  );
+}
+
+function MailIconWhite() {
+  return (
+    <Svg width={12} height={12} viewBox="0 0 24 24">
+      <Rect x={3} y={6} width={18} height={12} rx={2} stroke="#FFFFFF" strokeWidth={2} fill="none" />
+      <Path d="M3.5 7L12 13L20.5 7" stroke="#FFFFFF" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+    </Svg>
+  );
+}
+
+function BuildingIconWhite() {
+  return (
+    <Svg width={12} height={12} viewBox="0 0 24 24">
+      <Path d="M5 20V5L13 3V20M13 9H19V20M3 20H21" stroke="#FFFFFF" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+    </Svg>
+  );
+}
+
+function CalendarMiniWhite() {
+  return (
+    <Svg width={12} height={12} viewBox="0 0 24 24">
+      <Rect x={4} y={6} width={16} height={14} rx={2} stroke="#FFFFFF" strokeWidth={2} fill="none" />
+      <Path d="M4 10H20M8 4V7M16 4V7" stroke="#FFFFFF" strokeWidth={2} strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+function PageBackdrop({
+  src,
+  style,
+}: {
+  src?: string;
+  style: { position: 'absolute'; top: number; left: number; width: number; height: number };
+}) {
+  if (!src) return null;
+  return <Image src={src} style={style} fixed />;
+}
+
+function BrandHeader({
+  styles,
+  orgName,
+  logoDataUrl,
+  showLogo,
+}: {
+  styles: ReturnType<typeof createStyles>;
+  orgName: string;
+  logoDataUrl: string;
+  showLogo: boolean;
+}) {
+  return (
+    <View style={styles.brandBar} fixed>
+      {showLogo && logoDataUrl ? (
+        <View style={styles.brandLogoWrap}>
+          <Image src={logoDataUrl} style={styles.brandLogoImg} />
+        </View>
+      ) : (
+        <BrandMarkFallback />
+      )}
+      <Text style={styles.brandName}>{orgName}</Text>
+    </View>
+  );
+}
+
+function PageFooter({
+  styles,
+  leftText,
+}: {
+  styles: ReturnType<typeof createStyles>;
+  leftText: string;
+}) {
+  return (
+    <View style={styles.footer} fixed>
+      <Text style={styles.footerText}>{leftText}</Text>
+      <Text
+        style={styles.footerPage}
+        render={({ pageNumber }) => String(pageNumber).padStart(2, '0')}
+      />
+    </View>
+  );
+}
+
+function chunkPairs<T>(items: T[]): Array<[T, T | null]> {
+  const rows: Array<[T, T | null]> = [];
+  for (let i = 0; i < items.length; i += 2) {
+    rows.push([items[i], items[i + 1] ?? null]);
+  }
+  return rows;
+}
+
+function wrapSvgLabel(label: string, maxCharsPerLine: number): [string, string | null] {
+  const clean = label.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxCharsPerLine) return [clean, null];
+  const words = clean.split(' ');
+  let line1 = '';
+  let idx = 0;
+  while (idx < words.length) {
+    const candidate = line1 ? `${line1} ${words[idx]}` : words[idx];
+    if (candidate.length <= maxCharsPerLine || !line1) {
+      line1 = candidate;
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  const rest = words.slice(idx).join(' ').trim();
+  if (!rest) return [line1, null];
+  const line2 = rest.length > maxCharsPerLine ? `${rest.slice(0, maxCharsPerLine - 1).trim()}…` : rest;
+  return [line1, line2];
+}
+
+/**
+ * Renders the vertical bar chart in a SINGLE SVG coordinate space so Y-axis labels,
+ * gridlines, bars, zero baseline, and numeric values are mathematically aligned.
+ */
+function ExactVerticalBarChart({
+  items,
+  maxScale,
+  yTicks,
+  strongestIds,
+  fontFamily,
+}: {
+  items: PeerItemAverage[];
+  maxScale: number;
+  yTicks: number[];
+  strongestIds: Set<string>;
+  fontFamily: string;
+}) {
+  const chartW = A4_W - PAD_X * 2 - 12;
+  const chartH = 248;
+  const plotLeft = 36;
+  const plotRight = chartW - 10;
+  const plotTop = 26;
+  const plotBottom = 198;
+  const plotW = plotRight - plotLeft;
+  const plotH = plotBottom - plotTop;
+  const count = Math.max(1, items.length);
+  const slotW = plotW / count;
+  const barW = Math.min(38, Math.max(18, slotW * 0.56));
+  const maxChars = count <= 4 ? 16 : count <= 6 ? 12 : 9;
+
+  return (
+    <Svg width={chartW} height={chartH} viewBox={`0 0 ${chartW} ${chartH}`}>
+      {/* Horizontal gridlines & Y-axis labels share exact y(val) */}
+      {yTicks.map((tick) => {
+        const y = plotBottom - (tick / maxScale) * plotH;
+        const isZero = tick === 0;
+        return (
+          <G key={tick}>
+            <Line
+              x1={plotLeft}
+              y1={y}
+              x2={plotRight}
+              y2={y}
+              stroke={isZero ? '#7E8691' : '#D2D7DC'}
+              strokeWidth={isZero ? 1 : 0.6}
+            />
+            <Text
+              x={plotLeft - 7}
+              y={y + 3.2}
+              style={{
+                fill: INK_MUTED,
+                fontSize: 9,
+                fontFamily,
+                textAnchor: 'end',
+              }}
+            >
+              {String(tick)}
+            </Text>
+          </G>
+        );
+      })}
+
+      {/* Bars, exact top labels, and wrapped X-axis labels */}
+      {items.map((item, idx) => {
+        const rawAvg = typeof item.average === 'number' && !Number.isNaN(item.average) ? item.average : 0;
+        const clamped = Math.max(0, Math.min(maxScale, rawAvg));
+        const barH = (clamped / maxScale) * plotH;
+        const centerX = plotLeft + slotW * idx + slotW / 2;
+        const barX = centerX - barW / 2;
+        const barY = plotBottom - barH;
+        const isStrong = strongestIds.has(item.id);
+        const [line1, line2] = wrapSvgLabel(item.label, maxChars);
+
+        return (
+          <G key={item.id || idx}>
+            {barH > 0.5 && (
+              <Rect
+                x={barX}
+                y={barY}
+                width={barW}
+                height={barH}
+                rx={3.5}
+                ry={3.5}
+                fill={isStrong ? PURPLE : NAVY}
+              />
+            )}
+            {/* Square off bottom corners cleanly on baseline 0 */}
+            {barH > 6 && (
+              <Rect
+                x={barX}
+                y={plotBottom - 4}
+                width={barW}
+                height={4}
+                fill={isStrong ? PURPLE : NAVY}
+              />
+            )}
+            <Text
+              x={centerX}
+              y={Math.max(12, barY - 6)}
+              style={{
+                fill: INK,
+                fontSize: 9.5,
+                fontFamily,
+                fontWeight: 700,
+                textAnchor: 'middle',
+              }}
+            >
+              {formatRaportScore(rawAvg)}
+            </Text>
+            <Text
+              x={centerX}
+              y={plotBottom + 15}
+              style={{
+                fill: INK_SOFT,
+                fontSize: 9,
+                fontFamily,
+                textAnchor: 'middle',
+              }}
+            >
+              {line1}
+            </Text>
+            {line2 ? (
+              <Text
+                x={centerX}
+                y={plotBottom + 26}
+                style={{
+                  fill: INK_SOFT,
+                  fontSize: 9,
+                  fontFamily,
+                  textAnchor: 'middle',
+                }}
+              >
+                {line2}
+              </Text>
+            ) : null}
+          </G>
+        );
+      })}
+    </Svg>
+  );
 }
 
 function RaportPdfDocument({
   snapshot,
   fontFamily,
   tocPages,
-  appearancePdf,
+  backdrops,
   pdfCopy,
   onTrackPage,
 }: RaportDocumentProps) {
-  const txt = (key: string) => pdfCopy?.[key]?.trim() || DEFAULT_COPY_MAP[key] || '';
-  const styles = createStyles(fontFamily, appearancePdf);
+  const styles = createStyles(fontFamily);
+  const txt = (key: string) => {
+    const val = pdfCopy?.[key]?.trim();
+    return val || DEFAULT_COPY_MAP[key] || '';
+  };
+
+  const orgName = snapshot.organizationName || 'Indonesian Future Leaders';
   const logoCfg = resolveLogoDisplayConfig(snapshot.logoConfig);
-  const sortedThresholds = [...snapshot.gradeThresholds].sort((a, b) => b.min - a.min);
+  const showLogoInHeader = Boolean(snapshot.logoDataUrl && logoCfg.showInPdfHeader);
+  const publishedDate = formatDateId(snapshot.publishedAt);
+  const yearStr = extractYear(snapshot.periodName, snapshot.publishedAt);
+
+  // Split cover title nicely like "Annual Report" / "2025."
+  const rawCoverTitle = txt('pdf_cover_title_tpl').replace(/\{tahun\}/g, yearStr).trim();
+  const yearTokenMatch = rawCoverTitle.match(new RegExp(`(${yearStr}\\.?)$`));
+  const coverTitleTop = yearTokenMatch
+    ? rawCoverTitle.slice(0, yearTokenMatch.index).trim() || txt('pdf_doc_title')
+    : rawCoverTitle;
+  const coverTitleYear = yearTokenMatch ? yearTokenMatch[1] : `${yearStr}.`;
+
+  const roleLine =
+    [snapshot.role, snapshot.department, snapshot.division].filter(Boolean).join(' · ') || 'Anggota';
+
   const attachments = getSnapshotAttachments(snapshot);
-  const renderPageBg = (mode: 'cover' | 'content') => {
-    const src = mode === 'cover' ? appearancePdf?.coverBgJpeg : appearancePdf?.pageBgJpeg;
-    if (!src) return null;
-    return <Image src={src} style={styles.pageBgImage} fixed />;
-  };
-  const publishedDateStr = snapshot.publishedAt?.toDate?.()
-    ? snapshot.publishedAt.toDate().toLocaleDateString('id-ID', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric',
-      })
-    : new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+  const hasAttachments = attachments.length > 0;
 
-  const coverSize = Math.max(56, logoCfg.pdfSize);
-  const coverPad = Math.min(logoCfg.padding, Math.floor(coverSize * 0.24));
-  const coverInnerSize = Math.max(16, coverSize - coverPad * 2);
-  const coverRadius =
-    logoCfg.shape === 'circle' ? coverSize / 2 : logoCfg.shape === 'square' ? 8 : 20;
-  const coverAlignItems = logoCfg.pdfAlign === 'center' ? 'center' : 'flex-start';
-  const coverTextAlign = logoCfg.pdfAlign === 'center' ? 'center' : 'left';
-
-  const renderPageChrome = () => (
-    <>
-      <View style={styles.header} fixed>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          {logoCfg.showInPdfHeader && snapshot.logoDataUrl ? (
-            <View
-              style={{
-                width: 18,
-                height: 18,
-                borderRadius: logoCfg.shape === 'circle' ? 9 : logoCfg.shape === 'square' ? 3 : 5,
-                backgroundColor: logoCfg.bg === 'transparent' ? 'transparent' : '#FFFFFF',
-                padding: logoCfg.bg === 'transparent' ? 0 : 1.5,
-                justifyContent: 'center',
-                alignItems: 'center',
-                overflow: 'hidden',
-              }}
-            >
-              <Image
-                src={snapshot.logoDataUrl}
-                style={{
-                  width: logoCfg.bg === 'transparent' ? 18 : 15,
-                  height: logoCfg.bg === 'transparent' ? 18 : 15,
-                  objectFit: logoCfg.fit,
-                }}
-              />
-            </View>
-          ) : null}
-          <Text style={styles.headerLeft}>
-            {txt('pdf_header_prefix')} · {snapshot.periodName}
-          </Text>
-        </View>
-        <Text style={styles.headerRight}>{snapshot.name}</Text>
-      </View>
-      <View style={styles.footer} fixed>
-        <Text style={styles.footerText}>
-          {txt('pdf_footer_left')}
-        </Text>
-        <Text
-          style={styles.footerText}
-          render={({ pageNumber, totalPages }) => `Halaman ${pageNumber} dari ${totalPages}`}
-        />
-      </View>
-    </>
+  // Real peer item averages ONLY (zero fabricated bars/numbers)
+  const validItems: PeerItemAverage[] = (snapshot.peerItemAverages ?? []).filter(
+    (item) => typeof item.average === 'number' && !Number.isNaN(item.average)
   );
+  const maxScale = validItems.some((i) => (i.average ?? 0) > 5) ? 100 : 5;
+  const sortedByScore = [...validItems].sort((a, b) => (b.average ?? 0) - (a.average ?? 0));
+  const strongestItems = sortedByScore.slice(0, Math.min(3, Math.ceil(sortedByScore.length / 2)));
+  const strongestIds = new Set(strongestItems.map((i) => i.id));
+  const improveItems = [...sortedByScore]
+    .reverse()
+    .filter((i) => !strongestIds.has(i.id))
+    .slice(0, 3);
+  const topAvg = strongestItems[0]?.average ?? null;
+  const lowAvg = improveItems[0]?.average ?? null;
 
-  const track = (key: keyof TocPages) => (
-    <Text
-      style={{ fontSize: 0.5, opacity: 0, lineHeight: 0.1 }}
-      render={({ pageNumber }) => {
-        if (onTrackPage && pageNumber) onTrackPage(key, pageNumber);
-        return '';
-      }}
-    />
-  );
+  const useVerticalChart = validItems.length > 0 && validItems.length <= 8;
+  const yTicks =
+    maxScale === 5 ? [5, 4, 3, 2, 1, 0] : [100, 80, 60, 40, 20, 0];
 
-  const weightLabel = (key: 'kpi' | 'attendance' | 'peer') => {
-    const cfg = snapshot.useEqualWeights
-      ? '33,33%'
-      : formatWeightPct(snapshot.configuredWeights[key], false);
-    const norm = formatWeightPct(snapshot.normalizedWeights[key], false);
-    if (snapshot.incompleteData && snapshot.normalizedWeights[key] > 0) {
-      return `Bobot ${norm} (asal ${cfg})`;
-    }
-    if (snapshot.normalizedWeights[key] === 0) {
-      return `Tidak dihitung (asal ${cfg})`;
-    }
-    return `Bobot ${cfg}`;
-  };
+  const peerMessages = (snapshot.peerMessages ?? []).filter((m) => m.trim().length > 0);
+  const messageRows = chunkPairs(peerMessages);
 
-  const componentCards = [
+  const sortedThresholds = [...(snapshot.gradeThresholds ?? [])].sort((a, b) => b.min - a.min);
+
+  const componentRows = [
     {
+      key: 'kpi',
+      num: '01',
       title: txt('pdf_comp_kpi_title'),
-      weight: weightLabel('kpi'),
-      value: snapshot.kpiScore,
-      color: NAVY,
-      detail: snapshot.kpiScore !== null ? 'Dari penilaian atasan' : 'Data belum tersedia',
+      score: snapshot.kpiScore,
+      weight: snapshot.normalizedWeights.kpi,
+      explain:
+        snapshot.kpiScore !== null
+          ? 'Capaian target kerja dan tanggung jawab utama berdasarkan penilaian atasan.'
+          : 'Data KPI belum tersedia pada periode ini sehingga tidak dihitung sebagai 0.',
+      icon: 'target' as const,
     },
     {
+      key: 'att',
+      num: '02',
       title: txt('pdf_comp_att_title'),
-      weight: weightLabel('attendance'),
-      value: snapshot.attendanceComponent,
-      color: BLUE,
-      detail: `Hadir: ${formatRaportScore(snapshot.attendanceRaw)} · Aktif: ${formatRaportScore(snapshot.activenessRaw)}`,
+      score: snapshot.attendanceComponent,
+      weight: snapshot.normalizedWeights.attendance,
+      explain:
+        snapshot.attendanceComponent !== null
+          ? `Gabungan kehadiran (${
+              snapshot.attendanceRaw !== null ? formatRaportScore(snapshot.attendanceRaw) : '—'
+            }) dan keaktifan (${
+              snapshot.activenessRaw !== null ? formatRaportScore(snapshot.activenessRaw) : '—'
+            }) selama periode berjalan.`
+          : 'Data kehadiran dan keaktifan belum tersedia pada periode ini.',
+      icon: 'calendar' as const,
     },
     {
+      key: 'peer',
+      num: '03',
       title: txt('pdf_comp_peer_title'),
-      weight: weightLabel('peer'),
-      value: snapshot.peerScore,
-      color: TEAL,
-      detail: snapshot.peerOverridden
-        ? 'Penyesuaian manual panitia'
-        : `Skala 1–5: ${formatRaportScore(snapshot.peerRawMean)} (x20) · ${snapshot.peerRaterCount}/${snapshot.peerExpectedCount} penilai`,
+      score: snapshot.peerScore,
+      weight: snapshot.normalizedWeights.peer,
+      explain:
+        snapshot.peerScore !== null
+          ? snapshot.peerOverridden
+            ? 'Nilai evaluasi sejawat telah disesuaikan oleh admin.'
+            : `Rata-rata penilaian anonim dari ${snapshot.peerRaterCount} penilai${
+                snapshot.peerExpectedCount > 0 ? ` (dari ${snapshot.peerExpectedCount} penugasan)` : ''
+              }.`
+          : 'Belum ada penilaian sejawat yang masuk pada periode ini.',
+      icon: 'users' as const,
     },
   ];
 
+  const tocItems: Array<{ title: string; sub: string; page: number }> = [
+    {
+      title: txt('pdf_profile_title'),
+      sub: `${txt('pdf_score_final_label')} & ${txt('pdf_score_grade_label')}`,
+      page: tocPages.profil,
+    },
+    {
+      title: txt('pdf_summary_title'),
+      sub: `${txt('pdf_comp_kpi_title')}, ${txt('pdf_comp_att_title')}, ${txt('pdf_comp_peer_title')}`,
+      page: tocPages.ringkasan,
+    },
+    {
+      title: txt('pdf_aspects_title'),
+      sub: `${txt('pdf_aspects_strength_title')} & ${txt('pdf_aspects_improve_title')}`,
+      page: tocPages.aspek,
+    },
+    {
+      title: txt('pdf_sec2_title'),
+      sub: txt('pdf_peer_msg_title'),
+      page: tocPages.pesan,
+    },
+  ];
+  if (hasAttachments) {
+    tocItems.push({
+      title: txt('pdf_sec3_title'),
+      sub: txt('pdf_attach_link_title'),
+      page: tocPages.lampiran,
+    });
+  }
+  tocItems.push({
+    title: txt('pdf_closing_title'),
+    sub: orgName,
+    page: tocPages.penutup,
+  });
+
+  const track = (key: keyof TocPages) =>
+    onTrackPage
+      ? ({ pageNumber }: { pageNumber: number }) => {
+          onTrackPage(key, pageNumber);
+          return null;
+        }
+      : undefined;
+
   return (
-    <Document
-      title={`${txt('pdf_header_prefix')} - ${snapshot.periodName} - ${snapshot.name}`}
-      author={snapshot.organizationName}
-      subject={`${txt('pdf_doc_title')} ${snapshot.periodName}`}
-    >
-      {/* 1. SAMPUL (Clean iOS-inspired Liquid Glass Cover) */}
-      <Page size="A4" style={styles.coverPage}>
-        {renderPageBg('cover')}
-        <View>
-          <View style={[styles.coverHeaderArea, { alignItems: coverAlignItems }]}>
-            {snapshot.logoDataUrl ? (
-              <View
-                style={{
-                  width: coverSize,
-                  height: coverSize,
-                  borderRadius: coverRadius,
-                  backgroundColor: logoCfg.bg === 'transparent' ? 'transparent' : CARD_BG,
-                  borderWidth: logoCfg.bg === 'transparent' ? 0 : 1,
-                  borderColor: HAIRLINE,
-                  padding: coverPad,
-                  marginBottom: 28,
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                  overflow: 'hidden',
-                }}
-              >
-                <Image
-                  src={snapshot.logoDataUrl}
-                  style={{
-                    width: coverInnerSize,
-                    height: coverInnerSize,
-                    objectFit: logoCfg.fit,
-                    borderRadius: logoCfg.shape === 'circle' ? coverInnerSize / 2 : 0,
-                  }}
-                />
-              </View>
-            ) : (
-              <View
-                style={[
-                  styles.coverLogoFallback,
-                  {
-                    width: coverSize,
-                    height: coverSize,
-                    borderRadius: coverRadius,
-                  },
-                ]}
-              >
-                <Text style={styles.coverLogoFallbackText}>IFL</Text>
-              </View>
-            )}
-
-            <Text style={[styles.coverOrgLabel, { textAlign: coverTextAlign }]}>
-              {snapshot.organizationName}
-            </Text>
-            <Text style={[styles.coverDocTitle, { textAlign: coverTextAlign }]}>
-              {txt('pdf_doc_title')}
-            </Text>
-            <Text style={[styles.coverMemberHeroName, { textAlign: coverTextAlign }]}>
-              {snapshot.name}
-            </Text>
-            <View style={styles.coverPeriodPill}>
-              <Text style={styles.coverPeriodPillText}>{snapshot.periodName}</Text>
-            </View>
-          </View>
-
-          <View style={[styles.coverAccentLine, { alignSelf: coverAlignItems }]} />
-
-          <View style={styles.glassShadowWrap}>
-            {appearancePdf?.coverBgJpeg ? <View style={styles.glassShadowLayer} /> : null}
-            <View style={styles.coverMetaCard}>
-              <View style={styles.coverMetaRow}>
-                <Text style={styles.coverMetaKey}>{txt('pdf_label_role')}</Text>
-                <Text style={styles.coverMetaVal}>{snapshot.role || '—'}</Text>
-              </View>
-              <View style={styles.coverMetaRow}>
-                <Text style={styles.coverMetaKey}>{txt('pdf_label_department')}</Text>
-                <Text style={styles.coverMetaVal}>{snapshot.department || '—'}</Text>
-              </View>
-              <View style={styles.coverMetaRow}>
-                <Text style={styles.coverMetaKey}>{txt('pdf_label_division')}</Text>
-                <Text style={styles.coverMetaVal}>{snapshot.division || '—'}</Text>
-              </View>
-              <View style={styles.coverMetaRowLast}>
-                <Text style={styles.coverMetaKey}>{txt('pdf_label_published')}</Text>
-                <Text style={styles.coverMetaVal}>{publishedDateStr}</Text>
-              </View>
-            </View>
-          </View>
-        </View>
-
-        <View style={styles.coverFooter}>
-          <Text style={styles.coverFooterText}>
-            {txt('pdf_cover_footer_left')}
-          </Text>
-          <Text style={styles.coverFooterText}>Versi {snapshot.version}</Text>
-        </View>
-      </Page>
-
-      {/* 2. DAFTAR ISI */}
+    <Document title={`${rawCoverTitle} — ${snapshot.name}`} author={orgName}>
+      {/* ===== HALAMAN 1: SAMPUL (Ref Page 1) ===== */}
       <Page size="A4" style={styles.page}>
-        {renderPageBg('content')}
-        {renderPageChrome()}
-        <Text style={styles.sectionKicker}>{txt('pdf_toc_kicker')}</Text>
-        <Text style={styles.sectionTitle}>{txt('pdf_toc_title')}</Text>
-        <Text style={styles.sectionDesc}>{txt('pdf_toc_desc')}</Text>
-
-        <View style={styles.tocCard}>
-          <Link src="#transparansi" style={styles.tocRow}>
-            <View style={styles.tocLeft}>
-              <View style={styles.tocIndexBadge}>
-                <Text style={styles.tocNum}>01</Text>
-              </View>
-              <View>
-                <Text style={styles.tocLabel}>{txt('pdf_sec1_title')}</Text>
-                <Text style={styles.tocDesc}>
-                  Nilai akhir, predikat, grafik tiga komponen, rumus, dan rentang nilai
+        <PageBackdrop src={backdrops.cover} style={styles.bgImage} />
+        <View style={styles.coverWrap}>
+          <View>
+            <BrandHeader
+              styles={styles}
+              orgName={orgName}
+              logoDataUrl={snapshot.logoDataUrl}
+              showLogo={Boolean(snapshot.logoDataUrl)}
+            />
+            <View style={styles.coverHero}>
+              <Text style={styles.coverTitleTop}>{coverTitleTop}</Text>
+              <View style={styles.coverYearRow}>
+                <Text style={coverTitleYear.length > 6 ? [styles.coverYear, { fontSize: 40 }] : styles.coverYear}>
+                  {coverTitleYear}
                 </Text>
+                <Text style={styles.coverSideText}>{txt('pdf_toc_desc')}</Text>
               </View>
+              <View style={styles.coverRule} />
             </View>
-            <View style={styles.tocPagePill}>
-              <Text style={styles.tocPageNum}>Hal. {tocPages.transparansi}</Text>
-            </View>
-          </Link>
+          </View>
 
-          <Link src="#pesan" style={styles.tocRow}>
-            <View style={styles.tocLeft}>
-              <View style={styles.tocIndexBadge}>
-                <Text style={styles.tocNum}>02</Text>
-              </View>
-              <View>
-                <Text style={styles.tocLabel}>{txt('pdf_sec2_title')}</Text>
-                <Text style={styles.tocDesc}>
-                  Catatan atasan (KPI) dan pesan anonim rekan sejawat apa adanya
-                </Text>
-              </View>
+          <View style={styles.coverBottomCols}>
+            <View style={styles.coverCol}>
+              <Text style={styles.coverMetaLabel}>Disiapkan untuk</Text>
+              <Text style={styles.coverMetaValue}>{snapshot.name}</Text>
+              <Text style={styles.coverMetaSub}>{roleLine}</Text>
             </View>
-            <View style={styles.tocPagePill}>
-              <Text style={styles.tocPageNum}>Hal. {tocPages.pesan}</Text>
+            <View style={styles.coverCol}>
+              <Text style={styles.coverMetaLabel}>Periode &amp; {txt('pdf_label_published')}</Text>
+              <Text style={styles.coverMetaValue}>{snapshot.periodName}</Text>
+              <Text style={styles.coverMetaSub}>{publishedDate}</Text>
             </View>
-          </Link>
-
-          <Link src="#lampiran" style={styles.tocRowLast}>
-            <View style={styles.tocLeft}>
-              <View style={styles.tocIndexBadge}>
-                <Text style={styles.tocNum}>03</Text>
-              </View>
-              <View>
-                <Text style={styles.tocLabel}>{txt('pdf_sec3_title')}</Text>
-                <Text style={styles.tocDesc}>
-                  Rata-rata per pertanyaan dan tautan dokumen pendukung
-                </Text>
-              </View>
-            </View>
-            <View style={styles.tocPagePill}>
-              <Text style={styles.tocPageNum}>Hal. {tocPages.lampiran}</Text>
-            </View>
-          </Link>
-        </View>
-
-        <View style={styles.noteCard}>
-          <Text style={styles.noteText}>{txt('pdf_confidential_note')}</Text>
+          </View>
         </View>
       </Page>
 
-      {/* 3. HALAMAN NILAI */}
-      <Page size="A4" style={styles.page} id="transparansi">
-        {renderPageBg('content')}
-        {renderPageChrome()}
-        {track('transparansi')}
-        <Text style={styles.sectionKicker}>{txt('pdf_sec1_kicker')}</Text>
-        <Text style={styles.sectionTitle}>{txt('pdf_sec1_title')}</Text>
-        <Text style={styles.sectionDesc}>{txt('pdf_sec1_desc')}</Text>
+      {/* ===== HALAMAN 2: DAFTAR ISI (Ref Page 2) ===== */}
+      <Page size="A4" style={styles.page}>
+        <PageBackdrop src={backdrops.toc} style={styles.bgImage} />
+        <BrandHeader
+          styles={styles}
+          orgName={orgName}
+          logoDataUrl={snapshot.logoDataUrl}
+          showLogo={showLogoInHeader}
+        />
 
-        {/* Big Score & Grade Card */}
-        <View style={styles.scoreHero}>
-          <View>
-            <Text style={styles.scoreHeroLabel}>{txt('pdf_score_final_label')} · {snapshot.periodName}</Text>
-            <Text style={styles.scoreHeroValue}>{formatRaportScore(snapshot.finalScore)}</Text>
-            <Text style={styles.scoreHeroSub}>
-              Dihitung dari komponen yang tersedia sesuai bobot yang ditetapkan.
-            </Text>
+        <Text style={styles.tocTitle}>{txt('pdf_toc_title')}</Text>
+
+        {tocItems.map((item) => (
+          <View key={item.title} style={styles.tocRow}>
+            <View style={styles.tocLabelWrap}>
+              <Text style={styles.tocLabel}>{item.title}</Text>
+              <Text style={styles.tocSub}>{item.sub}</Text>
+            </View>
+            <Text style={styles.tocPageNum}>{String(item.page).padStart(2, '0')}</Text>
           </View>
-          <View style={styles.gradeBadge}>
-            <Text style={styles.gradeBadgeLabel}>{txt('pdf_score_grade_label')}</Text>
-            <Text style={styles.gradeBadgeValue}>{snapshot.grade}</Text>
+        ))}
+
+        <View style={styles.tocNoteBand} wrap={false}>
+          <Text style={styles.tocNoteTitle}>{txt('pdf_confidential_title')}</Text>
+          <Text style={styles.tocNoteText}>{txt('pdf_confidential_note')}</Text>
+        </View>
+
+        <PageFooter styles={styles} leftText={txt('pdf_footer_left')} />
+      </Page>
+
+      {/* ===== HALAMAN 3: PROFIL (Ref Page 3) ===== */}
+      <Page size="A4" style={styles.page}>
+        <PageBackdrop src={backdrops.profile} style={styles.bgImage} />
+        <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('profil')} />
+        <BrandHeader
+          styles={styles}
+          orgName={orgName}
+          logoDataUrl={snapshot.logoDataUrl}
+          showLogo={showLogoInHeader}
+        />
+
+        <View style={styles.profileTopRow}>
+          <View style={styles.profileLeftCol}>
+            <Text style={styles.pageTitle}>{txt('pdf_profile_title')}</Text>
+            <Text style={styles.profileGreeting}>{txt('pdf_profile_greeting')}</Text>
+            <Text style={styles.profileMemberName}>{snapshot.name}</Text>
+            <Text style={styles.profileMemberRole}>{roleLine}</Text>
+          </View>
+
+          {/* Editorial monochrome portrait frame with crisp initials */}
+          <View style={styles.portraitFrame}>
+            <Text style={styles.portraitInitials}>{getInitials(snapshot.name)}</Text>
+            <Text style={styles.portraitRoleCaption}>
+              {snapshot.department || snapshot.role || 'Anggota'}
+            </Text>
           </View>
         </View>
 
         {snapshot.incompleteData && (
-          <View style={styles.warningBox}>
-            <Text style={styles.warningText}>
-              Data belum lengkap: Bagian tanpa data ({snapshot.missingComponents.join(', ')}) tidak dihitung 0. Nilai akhir dihitung proporsional dari komponen yang sudah masuk.
+          <View style={styles.warnBox}>
+            <Text style={styles.warnText}>
+              Catatan: Sebagian komponen ({snapshot.missingComponents.join(', ')}) belum tersedia sehingga tidak dihitung sebagai 0. Bobot disesuaikan proporsional dari komponen yang tersedia.
             </Text>
           </View>
         )}
 
-        {/* Three Component Cards with Horizontal Bars */}
-        <View style={styles.compRow}>
-          {componentCards.map((card) => {
-            const pct = card.value !== null ? Math.max(0, Math.min(100, card.value)) : 0;
-            return (
-              <View key={card.title} style={styles.compCard}>
-                <Text style={styles.compTitle}>{card.title}</Text>
-                <Text style={styles.compWeight}>{card.weight}</Text>
-                <Text style={[styles.compValue, { color: card.value !== null ? card.color : MUTED }]}>
-                  {formatRaportScore(card.value)}
-                </Text>
-                <View style={styles.barTrack}>
-                  <View
-                    style={{
-                      height: '100%',
-                      width: `${pct}%`,
-                      borderRadius: 999,
-                      backgroundColor: card.color,
-                    }}
-                  />
-                </View>
-                <Text style={styles.compDetail}>{card.detail}</Text>
-              </View>
-            );
-          })}
+        <View style={styles.sectionBulletRow}>
+          <View style={styles.bulletDotNavy} />
+          <Text style={styles.sectionBulletText}>{txt('pdf_summary_title')}</Text>
         </View>
 
-        {/* Rumus Perhitungan */}
-        <View style={styles.formulaCard}>
-          <Text style={styles.formulaTitle}>{txt('pdf_formula_title')}</Text>
-          <Text style={styles.formulaText}>{snapshot.formulaText}</Text>
-        </View>
-
-        {/* Tabel Rentang Predikat */}
-        <Text style={styles.subTitle}>{txt('pdf_threshold_title')}</Text>
-        <View style={styles.tableCard}>
-          <View style={styles.tHead}>
-            <Text style={[styles.tHeadCell, { width: '55%' }]}>Rentang Nilai</Text>
-            <Text style={[styles.tHeadCell, { width: '45%', textAlign: 'right' }]}>Predikat</Text>
-          </View>
-          {sortedThresholds.map((t, i) => {
-            const upper = i === 0 ? '100' : `< ${sortedThresholds[i - 1].min}`;
-            const rangeText = i === 0 ? `>= ${t.min}` : `${t.min} s.d. ${upper}`;
-            const active = snapshot.grade === t.label;
-            return (
-              <View
-                key={t.label}
-                style={active ? styles.tRowActive : i === 0 ? styles.tRowFirst : styles.tRow}
-              >
-                <Text style={[styles.tCell, { width: '55%' }]}>{rangeText}</Text>
-                <Text
-                  style={[
-                    styles.tCellRight,
-                    { width: '45%', color: active ? TEAL_DARK : NAVY },
-                  ]}
-                >
-                  {t.label}
-                  {active ? '  (Predikat kamu)' : ''}
+        {componentRows.map((comp) => {
+          const pct = comp.score !== null ? Math.max(0, Math.min(100, comp.score)) : 0;
+          return (
+            <View key={comp.key} style={styles.miniBarItem}>
+              <View style={styles.miniBarHead}>
+                <Text style={styles.miniBarLabel}>
+                  {comp.num}. {comp.title}
+                </Text>
+                <Text style={styles.miniBarPct}>
+                  {comp.score !== null ? formatRaportScore(comp.score) : '—'}
                 </Text>
               </View>
-            );
-          })}
-          {sortedThresholds.length > 0 && (
-            <View
-              style={
-                snapshot.grade === snapshot.belowThresholdLabel ? styles.tRowActive : styles.tRow
-              }
-            >
-              <Text style={[styles.tCell, { width: '55%' }]}>
-                &lt; {sortedThresholds[sortedThresholds.length - 1].min}
-              </Text>
-              <Text
-                style={[
-                  styles.tCellRight,
-                  {
-                    width: '45%',
-                    color: snapshot.grade === snapshot.belowThresholdLabel ? TEAL_DARK : NAVY,
-                  },
-                ]}
-              >
-                {snapshot.belowThresholdLabel}
-                {snapshot.grade === snapshot.belowThresholdLabel ? '  (Predikat kamu)' : ''}
-              </Text>
+              <View style={styles.pillBarTrack}>
+                <View style={[styles.pillBarFill, { width: `${pct}%` }]} />
+              </View>
             </View>
-          )}
+          );
+        })}
+
+        <View style={[styles.sectionBulletRow, { marginTop: 12 }]}>
+          <View style={styles.bulletDotNavy} />
+          <Text style={styles.sectionBulletText}>{txt('pdf_profile_kicker')}</Text>
         </View>
+
+        <View style={styles.bigNumbersRow}>
+          <View style={styles.bigNumCol}>
+            <Text style={styles.bigNumValue}>
+              {snapshot.finalScore !== null ? formatRaportScore(snapshot.finalScore) : '—'}
+            </Text>
+            <Text style={styles.bigNumCaption}>
+              {txt('pdf_score_final_label')} · Skala 0–100 (Versi {snapshot.version})
+            </Text>
+          </View>
+          <View style={styles.bigNumCol}>
+            <Text style={styles.bigNumValuePurple}>{snapshot.grade || '—'}</Text>
+            <Text style={styles.bigNumCaption}>
+              {txt('pdf_score_grade_label')} · {formatPeriodLabel(snapshot.periodName)}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.profileMetaRow}>
+          <View style={styles.profileMetaItem}>
+            <Text style={styles.metaLabel}>{txt('pdf_label_role')}</Text>
+            <Text style={styles.metaValue}>{snapshot.role || '—'}</Text>
+          </View>
+          <View style={styles.profileMetaItem}>
+            <Text style={styles.metaLabel}>{txt('pdf_label_department')}</Text>
+            <Text style={styles.metaValue}>{snapshot.department || '—'}</Text>
+          </View>
+          <View style={styles.profileMetaItem}>
+            <Text style={styles.metaLabel}>{txt('pdf_label_division')}</Text>
+            <Text style={styles.metaValue}>{snapshot.division || '—'}</Text>
+          </View>
+          <View style={styles.profileMetaItem}>
+            <Text style={styles.metaLabel}>{txt('pdf_label_published')}</Text>
+            <Text style={styles.metaValue}>{publishedDate}</Text>
+          </View>
+        </View>
+
+        <PageFooter styles={styles} leftText={txt('pdf_footer_left')} />
       </Page>
 
-      {/* 4. PESAN-PESAN */}
-      <Page size="A4" style={styles.page} id="pesan" wrap>
-        {renderPageBg('content')}
-        {renderPageChrome()}
-        {track('pesan')}
-        <Text style={styles.sectionKicker}>{txt('pdf_sec2_kicker')}</Text>
-        <Text style={styles.sectionTitle}>{txt('pdf_sec2_title')}</Text>
-        <Text style={styles.sectionDesc}>{txt('pdf_sec2_desc')}</Text>
+      {/* ===== HALAMAN 4: RINGKASAN KINERJA (Ref Page 3 bars + Page 4 circles) ===== */}
+      <Page size="A4" style={styles.page} wrap>
+        <PageBackdrop src={backdrops.summary} style={styles.bgImage} />
+        <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('ringkasan')} />
+        <BrandHeader
+          styles={styles}
+          orgName={orgName}
+          logoDataUrl={snapshot.logoDataUrl}
+          showLogo={showLogoInHeader}
+        />
 
-        <Text style={styles.subTitle}>{txt('pdf_superior_note_title')}</Text>
-        <View style={styles.msgCardSuperior}>
-          <Text style={styles.msgIndex}>{txt('pdf_superior_note_title')}</Text>
-          <Text style={styles.msgBody}>
-            {snapshot.superiorNote?.trim()
-              ? snapshot.superiorNote
-              : 'Belum ada catatan dari atasan pada periode ini.'}
+        <Text style={styles.pageTitle}>{txt('pdf_summary_title')}</Text>
+        <Text style={styles.lead}>{txt('pdf_sec1_desc')}</Text>
+
+        <View style={styles.sectionBulletRow}>
+          <View style={styles.bulletDotNavy} />
+          <Text style={styles.sectionBulletText}>Komponen Penilaian</Text>
+        </View>
+
+        {componentRows.map((comp) => {
+          const pct = comp.score !== null ? Math.max(0, Math.min(100, comp.score)) : 0;
+          return (
+            <View key={comp.key} style={styles.compRow} wrap={false}>
+              <View style={styles.compHeadRow}>
+                <View style={styles.compLeft}>
+                  <View style={comp.icon === 'calendar' ? styles.circleIconNavy : styles.circleIconPurple}>
+                    {comp.icon === 'target' ? (
+                      <TargetIconWhite />
+                    ) : comp.icon === 'calendar' ? (
+                      <CalendarIconWhite />
+                    ) : (
+                      <UsersIconWhite />
+                    )}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.compTitle}>
+                      {comp.num}. {comp.title}
+                    </Text>
+                    <Text style={styles.compSubWeight}>
+                      Bobot aktif: {comp.weight > 0 ? formatWeightPct(comp.weight, false) : '—'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.compScoreBig}>
+                  {comp.score !== null ? formatRaportScore(comp.score) : '—'}
+                </Text>
+              </View>
+
+              <View style={styles.pillBarTrackLarge}>
+                <View style={[styles.pillBarFillLarge, { width: `${pct}%` }]} />
+              </View>
+              <Text style={styles.compExplain}>{comp.explain}</Text>
+            </View>
+          );
+        })}
+
+        <View style={styles.twoColInfoRow} wrap={false}>
+          <View style={styles.infoColLeft}>
+            <View style={styles.formulaBox}>
+              <Text style={styles.formulaLabel}>{txt('pdf_formula_title')}</Text>
+              <Text style={styles.formulaText}>{snapshot.formulaText || '—'}</Text>
+            </View>
+          </View>
+          <View style={styles.infoColRight}>
+            <Text style={styles.formulaLabel}>{txt('pdf_threshold_title')}</Text>
+            {sortedThresholds.length > 0 ? (
+              <View style={styles.thresholdGrid}>
+                {sortedThresholds.map((th) => (
+                  <View key={th.label} style={styles.thresholdPill}>
+                    <Text style={styles.thresholdGrade}>{th.label}</Text>
+                    <Text style={styles.thresholdMin}>≥ {th.min}</Text>
+                  </View>
+                ))}
+                <View style={styles.thresholdPill}>
+                  <Text style={styles.thresholdGrade}>{snapshot.belowThresholdLabel || 'Kurang'}</Text>
+                  <Text style={styles.thresholdMin}>
+                    &lt; {sortedThresholds[sortedThresholds.length - 1]?.min ?? 0}
+                  </Text>
+                </View>
+              </View>
+            ) : (
+              <Text style={styles.compExplain}>—</Text>
+            )}
+          </View>
+        </View>
+
+        <PageFooter styles={styles} leftText={txt('pdf_footer_left')} />
+      </Page>
+
+      {/* ===== HALAMAN 5: RINCIAN PER ASPEK (exact SVG vertical bar chart + 2-col highlights) ===== */}
+      <Page size="A4" style={styles.page} wrap>
+        <PageBackdrop src={backdrops.aspects} style={styles.bgImage} />
+        <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('aspek')} />
+        <BrandHeader
+          styles={styles}
+          orgName={orgName}
+          logoDataUrl={snapshot.logoDataUrl}
+          showLogo={showLogoInHeader}
+        />
+
+        <Text style={styles.pageTitle}>{txt('pdf_aspects_title')}</Text>
+        <View style={styles.sectionBulletRow}>
+          <View style={styles.bulletDotNavy} />
+          <Text style={styles.sectionBulletText}>
+            {txt('pdf_aspects_kicker')} (Skala 0–{maxScale})
           </Text>
         </View>
 
-        <Text style={styles.subTitle}>
-          {txt('pdf_peer_msg_title')} ({snapshot.peerMessages.length})
-        </Text>
-        {snapshot.peerMessages.length === 0 ? (
-          <View style={styles.msgCard}>
-            <Text style={styles.bodyText}>Belum ada pesan dari rekan pada periode ini.</Text>
+        {validItems.length === 0 ? (
+          <View style={styles.emptyBlock}>
+            <Text style={styles.emptyText}>
+              Belum ada rincian rata-rata per aspek penilaian sejawat pada periode ini.
+            </Text>
           </View>
         ) : (
-          snapshot.peerMessages.map((msg, idx) => (
-            <View key={idx} style={styles.msgCard} wrap={false}>
-              <Text style={styles.msgIndex}>Pesan Anonim #{idx + 1}</Text>
-              <Text style={styles.msgBody}>{msg}</Text>
+          <>
+            <View style={styles.legendRow}>
+              <View style={styles.legendItem}>
+                <View style={styles.legendDotPurple} />
+                <Text style={styles.legendText}>{txt('pdf_aspects_strength_title')}</Text>
+              </View>
+              <View style={styles.legendItem}>
+                <View style={styles.legendDotNavy} />
+                <Text style={styles.legendText}>{txt('pdf_aspects_improve_title')}</Text>
+              </View>
             </View>
-          ))
+
+            {useVerticalChart ? (
+              <View style={styles.svgChartWrap} wrap={false}>
+                <ExactVerticalBarChart
+                  items={validItems}
+                  maxScale={maxScale}
+                  yTicks={yTicks}
+                  strongestIds={strongestIds}
+                  fontFamily={fontFamily}
+                />
+              </View>
+            ) : (
+              <View style={styles.hChartWrap}>
+                {validItems.map((item, idx) => {
+                  const avg = item.average ?? 0;
+                  const pct = Math.max(2, Math.min(100, (avg / maxScale) * 100));
+                  const isStrong = strongestIds.has(item.id);
+                  return (
+                    <View key={item.id || idx} style={styles.hBarRow} wrap={false}>
+                      <View style={styles.hBarLabelRow}>
+                        <Text style={styles.hBarLabel}>{item.label}</Text>
+                        <Text style={styles.hBarVal}>
+                          {formatRaportScore(avg)}/{maxScale}
+                        </Text>
+                      </View>
+                      <View style={styles.hBarTrack}>
+                        <View
+                          style={[
+                            isStrong ? styles.hBarFillPurple : styles.hBarFillNavy,
+                            { width: `${pct}%` },
+                          ]}
+                        />
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* 2-column strengths & needs-improvement block (Ref Page 7 style) */}
+            <View style={styles.focusTwoCol} wrap={false}>
+              <View style={styles.focusCol}>
+                <View style={styles.focusHead}>
+                  <View style={styles.circleIconPurple}>
+                    <TrendUpIconWhite />
+                  </View>
+                  <Text style={styles.focusBigStat}>
+                    {topAvg !== null ? formatRaportScore(topAvg) : '—'}
+                  </Text>
+                </View>
+                <Text style={styles.focusTitle}>{txt('pdf_aspects_strength_title')}</Text>
+                <View style={[styles.pillBarTrack, { marginBottom: 10 }]}>
+                  <View
+                    style={[
+                      styles.pillBarFill,
+                      { width: `${topAvg !== null ? Math.min(100, (topAvg / maxScale) * 100) : 0}%` },
+                    ]}
+                  />
+                </View>
+                {strongestItems.map((item) => (
+                  <View key={item.id} style={styles.focusItemRow}>
+                    <Text style={styles.focusItemText}>{item.label}</Text>
+                    <Text style={styles.focusScorePurple}>{formatRaportScore(item.average)}</Text>
+                  </View>
+                ))}
+              </View>
+
+              <View style={styles.focusCol}>
+                <View style={styles.focusHead}>
+                  <View style={styles.circleIconNavy}>
+                    <FocusIconWhite />
+                  </View>
+                  <Text style={styles.focusBigStat}>
+                    {lowAvg !== null ? formatRaportScore(lowAvg) : '—'}
+                  </Text>
+                </View>
+                <Text style={styles.focusTitle}>{txt('pdf_aspects_improve_title')}</Text>
+                <View style={[styles.pillBarTrack, { marginBottom: 10 }]}>
+                  <View
+                    style={[
+                      styles.pillBarFill,
+                      { width: `${lowAvg !== null ? Math.min(100, (lowAvg / maxScale) * 100) : 0}%` },
+                    ]}
+                  />
+                </View>
+                {improveItems.length === 0 ? (
+                  <Text style={styles.emptyText}>Semua aspek telah tercantum di poin terkuat.</Text>
+                ) : (
+                  improveItems.map((item) => (
+                    <View key={item.id} style={styles.focusItemRow}>
+                      <Text style={styles.focusItemText}>{item.label}</Text>
+                      <Text style={styles.focusScoreNavy}>{formatRaportScore(item.average)}</Text>
+                    </View>
+                  ))
+                )}
+              </View>
+            </View>
+          </>
         )}
+
+        <PageFooter styles={styles} leftText={txt('pdf_footer_left')} />
       </Page>
 
-      {/* 5. LAMPIRAN (SEMUA DI AKHIR) */}
-      <Page size="A4" style={styles.page} id="lampiran" wrap>
-        {renderPageBg('content')}
-        {renderPageChrome()}
-        {track('lampiran')}
-        <Text style={styles.sectionKicker}>{txt('pdf_sec3_kicker')}</Text>
-        <Text style={styles.sectionTitle}>{txt('pdf_sec3_title')}</Text>
-        <Text style={styles.sectionDesc}>{txt('pdf_sec3_desc')}</Text>
+      {/* ===== HALAMAN 6: PESAN TEMAN (Ref Page 9 open 2-column grid, strictly anonymous) ===== */}
+      <Page size="A4" style={styles.page} wrap>
+        <PageBackdrop src={backdrops.messages} style={styles.bgImage} />
+        <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('pesan')} />
+        <BrandHeader
+          styles={styles}
+          orgName={orgName}
+          logoDataUrl={snapshot.logoDataUrl}
+          showLogo={showLogoInHeader}
+        />
 
-        {snapshot.peerItemAverages.length > 0 && (
-          <View style={{ marginBottom: 14 }}>
-            <Text style={styles.subTitle}>
-              {txt('pdf_attach_item_title')} (Skala 1–5 · {snapshot.peerRaterCount} penilai)
-            </Text>
-            <View style={styles.tableCard}>
-              <View style={styles.tHead}>
-                <Text style={[styles.tHeadCell, { width: '9%' }]}>No</Text>
-                <Text style={[styles.tHeadCell, { width: '75%' }]}>Pertanyaan</Text>
-                <Text style={[styles.tHeadCell, { width: '16%', textAlign: 'right' }]}>Skor</Text>
-              </View>
-              {snapshot.peerItemAverages.map((item, idx) => (
-                <View
-                  key={item.id}
-                  style={idx === 0 ? styles.tRowFirst : styles.tRow}
-                  wrap={false}
-                >
-                  <Text style={[styles.tCell, { width: '9%', fontWeight: 'bold', color: MUTED }]}>
-                    {idx + 1}
-                  </Text>
-                  <Text style={[styles.tCell, { width: '75%', paddingRight: 8 }]}>
-                    {item.label}
-                  </Text>
-                  <Text style={[styles.tCellRight, { width: '16%', color: TEAL_DARK }]}>
-                    {formatRaportScore(item.average)}
-                  </Text>
-                </View>
-              ))}
-            </View>
+        <Text style={styles.pageTitle}>{txt('pdf_sec2_title')}</Text>
+        <Text style={[styles.lead, { marginBottom: 14 }]}>{txt('pdf_sec2_desc')}</Text>
+
+        {snapshot.superiorNote?.trim() ? (
+          <View style={styles.supBlock} wrap={false}>
+            <Text style={styles.supLabel}>{txt('pdf_superior_note_title')}</Text>
+            <Text style={styles.supText}>{snapshot.superiorNote.trim()}</Text>
           </View>
+        ) : null}
+
+        <View style={styles.sectionBulletRow}>
+          <View style={styles.bulletDotPurple} />
+          <Text style={styles.sectionBulletText}>
+            {txt('pdf_peer_msg_title')} ({peerMessages.length})
+          </Text>
+        </View>
+
+        {peerMessages.length === 0 ? (
+          <View style={styles.emptyBlock}>
+            <Text style={styles.emptyText}>Belum ada pesan anonim dari rekan pada periode ini.</Text>
+          </View>
+        ) : (
+          messageRows.map(([leftMsg, rightMsg], rowIdx) => {
+            const leftNum = rowIdx * 2 + 1;
+            const rightNum = rowIdx * 2 + 2;
+            return (
+              <View key={rowIdx} style={styles.msgPairRow} wrap={false}>
+                <View style={styles.msgCol}>
+                  <View style={styles.msgBadgeRow}>
+                    <View
+                      style={rowIdx % 2 === 0 ? styles.msgCirclePurple : styles.msgCircleNavy}
+                    >
+                      <Text style={styles.msgCircleNum}>{String(leftNum).padStart(2, '0')}</Text>
+                    </View>
+                    <Text style={styles.msgMeta}>Pesan Anonim</Text>
+                  </View>
+                  <Text style={styles.msgBody}>{leftMsg}</Text>
+                </View>
+
+                {rightMsg !== null ? (
+                  <View style={styles.msgCol}>
+                    <View style={styles.msgBadgeRow}>
+                      <View
+                        style={rowIdx % 2 === 0 ? styles.msgCircleNavy : styles.msgCirclePurple}
+                      >
+                        <Text style={styles.msgCircleNum}>{String(rightNum).padStart(2, '0')}</Text>
+                      </View>
+                      <Text style={styles.msgMeta}>Pesan Anonim</Text>
+                    </View>
+                    <Text style={styles.msgBody}>{rightMsg}</Text>
+                  </View>
+                ) : (
+                  <View style={styles.msgColSpacer} />
+                )}
+              </View>
+            );
+          })
         )}
 
-        <View>
-          <Text style={styles.subTitle}>
-            {snapshot.peerItemAverages.length > 0 ? 'Lampiran B · ' : ''}{txt('pdf_attach_link_title')}
-          </Text>
-          {attachments.length === 0 ? (
-            <View style={styles.linkCard}>
-              <Text style={styles.linkCardMissing}>
-                Tidak ada tautan dokumen tambahan yang dilampirkan pada periode ini.
+        <PageFooter styles={styles} leftText={txt('pdf_footer_left')} />
+      </Page>
+
+      {/* ===== LAMPIRAN (OPSIONAL, HANYA JIKA ADA TAUTAN NYATA) ===== */}
+      {hasAttachments && (
+        <Page size="A4" style={styles.page} wrap>
+          <PageBackdrop src={backdrops.aspects} style={styles.bgImage} />
+          <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('lampiran')} />
+          <BrandHeader
+            styles={styles}
+            orgName={orgName}
+            logoDataUrl={snapshot.logoDataUrl}
+            showLogo={showLogoInHeader}
+          />
+
+          <Text style={styles.pageTitle}>{txt('pdf_attach_link_title')}</Text>
+          <Text style={styles.lead}>{txt('pdf_sec3_desc')}</Text>
+
+          {attachments.map((att) => (
+            <View key={att.id} style={styles.linkRow} wrap={false}>
+              <View style={styles.linkHead}>
+                <Text style={styles.linkTitle}>{att.title}</Text>
+                <Text style={styles.linkScope}>
+                  {att.scope === 'individual'
+                    ? 'Pribadi'
+                    : att.scope === 'department'
+                      ? 'Departemen'
+                      : 'Umum'}
+                </Text>
+              </View>
+              {att.description ? <Text style={styles.linkDesc}>{att.description}</Text> : null}
+              <Link src={att.url} style={styles.linkUrl}>
+                {att.url}
+              </Link>
+            </View>
+          ))}
+
+          <View style={[styles.tocNoteBand, { marginTop: 24 }]} wrap={false}>
+            <Text style={styles.tocNoteText}>{txt('pdf_attach_note')}</Text>
+          </View>
+
+          <PageFooter styles={styles} leftText={txt('pdf_footer_left')} />
+        </Page>
+      )}
+
+      {/* ===== HALAMAN 7: PENUTUP (Ref Page 10: "Thank You!") ===== */}
+      <Page size="A4" style={styles.page}>
+        <PageBackdrop src={backdrops.closing} style={styles.bgImage} />
+        <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('penutup')} />
+
+        <View style={styles.closingWrap}>
+          <BrandHeader
+            styles={styles}
+            orgName={orgName}
+            logoDataUrl={snapshot.logoDataUrl}
+            showLogo={Boolean(snapshot.logoDataUrl)}
+          />
+          <Text style={styles.closingTitle}>{txt('pdf_closing_title')}</Text>
+          <Text style={styles.closingDesc}>{txt('pdf_closing_desc')}</Text>
+
+          <Text style={styles.closingHeading}>Kontak Organisasi</Text>
+          <View style={styles.contactGrid}>
+            <View style={styles.contactItem}>
+              <View style={styles.contactIconCircle}>
+                <BuildingIconWhite />
+              </View>
+              <Text style={styles.contactLabel}>{orgName}</Text>
+              <Text style={styles.contactValue}>{txt('pdf_cover_footer_left')}</Text>
+            </View>
+            <View style={styles.contactItem}>
+              <View style={styles.contactIconCircle}>
+                <MailIconWhite />
+              </View>
+              <Text style={styles.contactLabel}>Informasi &amp; Bantuan</Text>
+              <Text style={styles.contactValue}>{txt('pdf_closing_contact')}</Text>
+            </View>
+            <View style={styles.contactItem}>
+              <View style={styles.contactIconCircle}>
+                <CalendarMiniWhite />
+              </View>
+              <Text style={styles.contactLabel}>{txt('pdf_label_published')}</Text>
+              <Text style={styles.contactValue}>
+                {snapshot.periodName} · {publishedDate}
               </Text>
             </View>
-          ) : (
-            attachments.map((att, idx) => (
-              <View key={att.id} style={styles.linkCard} wrap={false}>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    marginBottom: 3,
-                  }}
-                >
-                  <Text style={[styles.linkCardTitle, { width: '76%' }]}>
-                    {idx + 1}. {att.title}
-                  </Text>
-                  <Text
-                    style={{
-                      fontSize: 8,
-                      fontWeight: 'bold',
-                      color: att.scope === 'individual' ? NAVY : TEAL_DARK,
-                    }}
-                  >
-                    {att.scope === 'individual'
-                      ? 'Pribadi'
-                      : att.scope === 'department'
-                        ? 'Departemen'
-                        : 'Umum'}
-                  </Text>
-                </View>
-                {att.description ? <Text style={styles.bodyText}>{att.description}</Text> : null}
-                <Link src={att.url} style={styles.linkCardUrl}>
-                  {att.url}
-                </Link>
-              </View>
-            ))
-          )}
+          </View>
         </View>
 
-        <View style={styles.noteCard} wrap={false}>
-          <Text style={styles.noteText}>{txt('pdf_attach_note')}</Text>
-        </View>
+        <PageFooter styles={styles} leftText={txt('pdf_footer_left')} />
       </Page>
     </Document>
   );
@@ -1231,7 +2012,23 @@ export async function generateRaportPdfBlob(
   pdfCopy?: Record<string, string>
 ): Promise<Blob> {
   const fontFamily = await ensurePdfFonts();
-  const tracker: TocPages = { transparansi: 3, pesan: 4, lampiran: 5 };
+  const backdrops = getAllPdfBackdrops();
+  // Gambar unggahan (Tampilan > Sampul PDF / Halaman Isi PDF) menggantikan latar bawaan
+  if (appearancePdf?.coverTemplate) backdrops.cover = appearancePdf.coverTemplate;
+  if (appearancePdf?.pageTemplate) {
+    for (const v of ['toc', 'profile', 'summary', 'aspects', 'messages'] as const) {
+      backdrops[v] = appearancePdf.pageTemplate;
+    }
+  }
+  const hasAttachments = getSnapshotAttachments(snapshot).length > 0;
+  const tracker: TocPages = {
+    profil: 3,
+    ringkasan: 4,
+    aspek: 5,
+    pesan: 6,
+    lampiran: hasAttachments ? 7 : 0,
+    penutup: hasAttachments ? 8 : 7,
+  };
 
   try {
     await pdf(
@@ -1239,7 +2036,7 @@ export async function generateRaportPdfBlob(
         snapshot={snapshot}
         fontFamily={fontFamily}
         tocPages={tracker}
-        appearancePdf={appearancePdf}
+        backdrops={backdrops}
         pdfCopy={pdfCopy}
         onTrackPage={(section, pageNumber) => {
           tracker[section] = pageNumber;
@@ -1255,7 +2052,7 @@ export async function generateRaportPdfBlob(
       snapshot={snapshot}
       fontFamily={fontFamily}
       tocPages={tracker}
-      appearancePdf={appearancePdf}
+      backdrops={backdrops}
       pdfCopy={pdfCopy}
     />
   ).toBlob();
@@ -1284,7 +2081,7 @@ export async function downloadSingleRaportPdf(
 export async function downloadRaportsZip(params: {
   periodName: string;
   snapshots: PublishedRaport[];
-  appearancePdf?: AppearancePdfOptions;
+  appearancePdf?: AppearancePdfOptions,
   pdfCopy?: Record<string, string>;
   onProgress?: (done: number, total: number, currentName: string) => void;
 }): Promise<void> {

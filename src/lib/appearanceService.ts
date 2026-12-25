@@ -14,10 +14,24 @@ import {
   type PhotoTransform,
 } from './appearanceTypes';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  bumpGlobalVersion,
+  deleteCachedPhoto,
+  extractDocVersion,
+  fetchGlobalVersions,
+  getCachedPhoto,
+  makeVersionTag,
+  readVersionedCache,
+  setCachedPhoto,
+  writeVersionedCache,
+} from './localCache';
 
-const MAX_PHOTO_BYTES = 600 * 1024; // 600 KB binary target
-const MAX_PHOTO_SIDE = 1600;
+const MAX_PHOTO_BYTES = 250 * 1024; // 250 KB binary target
+const MAX_PHOTO_BASE64_CHARS = 360000; // ~250 KB binary + data URL prefix
+const MAX_PHOTO_SIDE = 1280;
 const DEVICE_PREFS_KEY = 'ifl_device_appearance_v1';
+const APPEARANCE_CONFIG_CACHE_KEY = 'ifl_appearance_config_v1';
+const LEGACY_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export function readDeviceAppearancePrefs(): DeviceAppearancePrefs {
   try {
@@ -95,40 +109,126 @@ export function normalizeAppearanceConfig(raw?: Partial<AppearanceConfig> | null
   };
 }
 
-export async function loadAppearanceBundle(): Promise<{
-  config: AppearanceConfig;
-  photos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>>;
-}> {
-  const photos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>> = {};
-  let config = normalizeAppearanceConfig(null);
+export function readCachedAppearanceConfig(): AppearanceConfig | null {
+  const cached = readVersionedCache<AppearanceConfig>(APPEARANCE_CONFIG_CACHE_KEY);
+  if (!cached) return null;
+  return normalizeAppearanceConfig(cached.data);
+}
+
+export async function loadAppearanceConfigWithCache(force = false): Promise<AppearanceConfig> {
+  const cached = readVersionedCache<AppearanceConfig>(APPEARANCE_CONFIG_CACHE_KEY);
+  if (!force) {
+    const versions = await fetchGlobalVersions(false);
+    if (cached && versions?.appearance && cached.version === versions.appearance) {
+      return normalizeAppearanceConfig(cached.data);
+    }
+    if (cached && !versions?.appearance && Date.now() - cached.cachedAt < LEGACY_CACHE_TTL_MS) {
+      return normalizeAppearanceConfig(cached.data);
+    }
+  }
 
   try {
     const cfgSnap = await getDoc(doc(db, 'appearance', 'config'));
-    if (cfgSnap.exists()) {
-      config = normalizeAppearanceConfig(cfgSnap.data() as Partial<AppearanceConfig>);
+    const versions = await fetchGlobalVersions(false);
+    if (!cfgSnap.exists()) {
+      const def = normalizeAppearanceConfig(null);
+      writeVersionedCache(APPEARANCE_CONFIG_CACHE_KEY, def, versions?.appearance || 'default');
+      return def;
     }
+    const raw = cfgSnap.data() as Partial<AppearanceConfig>;
+    const normalized = normalizeAppearanceConfig(raw);
+    const ver = versions?.appearance || extractDocVersion(raw.updatedAt) || 'legacy';
+    writeVersionedCache(APPEARANCE_CONFIG_CACHE_KEY, normalized, ver);
+    return normalized;
   } catch {
-    // Gracefully fall back to built-in mesh preset
+    return cached ? normalizeAppearanceConfig(cached.data) : normalizeAppearanceConfig(null);
+  }
+}
+
+/** Load a single background slot from IndexedDB if version matches, otherwise download only that doc */
+export async function loadBackgroundPhotoForSlot(
+  slot: BackgroundSlot,
+  config?: AppearanceConfig,
+  options?: { force?: boolean }
+): Promise<BackgroundPhotoDoc | null> {
+  const force = Boolean(options?.force);
+  const cached = await getCachedPhoto(slot);
+  const versions = await fetchGlobalVersions(force);
+  const remoteVer = versions?.photos?.[slot];
+
+  // Explicitly marked removed/empty by admin — skip Firestore read completely
+  if (!force && remoteVer === '') {
+    if (cached) await deleteCachedPhoto(slot);
+    return null;
   }
 
+  // Version matches cached IndexedDB entry — 0 Firestore reads!
+  if (!force && cached && remoteVer && cached.version === remoteVer) {
+    return {
+      slot,
+      dataUrl: cached.dataUrl,
+      luminance: cached.luminance,
+      transform: normalizeTransform(cached.transform ?? config?.transforms[slot]),
+    };
+  }
+
+  // Legacy DB without per-slot version tag: still avoid re-downloading existing cache immediately
+  if (!force && cached && remoteVer === undefined && cached.version) {
+    return {
+      slot,
+      dataUrl: cached.dataUrl,
+      luminance: cached.luminance,
+      transform: normalizeTransform(cached.transform ?? config?.transforms[slot]),
+    };
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'appearance', BG_SLOT_META[slot].docId));
+    if (!snap.exists()) {
+      await deleteCachedPhoto(slot);
+      return null;
+    }
+    const d = snap.data() as Partial<BackgroundPhotoDoc>;
+    if (typeof d.dataUrl !== 'string' || !d.dataUrl.startsWith('data:image/')) {
+      await deleteCachedPhoto(slot);
+      return null;
+    }
+    const photo: BackgroundPhotoDoc = {
+      slot,
+      dataUrl: d.dataUrl,
+      luminance: typeof d.luminance === 'number' ? d.luminance : 128,
+      transform: normalizeTransform(d.transform ?? config?.transforms[slot]),
+    };
+    const ver = remoteVer || extractDocVersion(d.updatedAt) || 'legacy';
+    await setCachedPhoto(slot, photo, ver);
+    return photo;
+  } catch {
+    if (cached) {
+      return {
+        slot,
+        dataUrl: cached.dataUrl,
+        luminance: cached.luminance,
+        transform: normalizeTransform(cached.transform ?? config?.transforms[slot]),
+      };
+    }
+    return null;
+  }
+}
+
+export async function loadAppearanceBundle(
+  slots: BackgroundSlot[] = ALL_BG_SLOTS,
+  force = false
+): Promise<{
+  config: AppearanceConfig;
+  photos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>>;
+}> {
+  const config = await loadAppearanceConfigWithCache(force);
+  const photos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>> = {};
+
   await Promise.all(
-    ALL_BG_SLOTS.map(async (slot) => {
-      try {
-        const snap = await getDoc(doc(db, 'appearance', BG_SLOT_META[slot].docId));
-        if (snap.exists()) {
-          const d = snap.data() as Partial<BackgroundPhotoDoc>;
-          if (typeof d.dataUrl === 'string' && d.dataUrl.startsWith('data:image/')) {
-            photos[slot] = {
-              slot,
-              dataUrl: d.dataUrl,
-              luminance: typeof d.luminance === 'number' ? d.luminance : 128,
-              transform: normalizeTransform(d.transform ?? config.transforms[slot]),
-            };
-          }
-        }
-      } catch {
-        // Ignore single slot error and fall back to built-in mesh gradient
-      }
+    slots.map(async (slot) => {
+      const photo = await loadBackgroundPhotoForSlot(slot, config, { force });
+      if (photo) photos[slot] = photo;
     })
   );
 
@@ -153,6 +253,9 @@ export async function saveAppearanceConfig(config: AppearanceConfig): Promise<vo
       transforms: normalized.transforms,
       updatedAt: serverTimestamp(),
     });
+    const nextVersion = makeVersionTag();
+    writeVersionedCache(APPEARANCE_CONFIG_CACHE_KEY, normalized, nextVersion);
+    await bumpGlobalVersion({ appearance: nextVersion });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'appearance/config');
   }
@@ -167,18 +270,26 @@ export async function saveBackgroundPhotoDoc(
   try {
     if (!photo) {
       await deleteDoc(ref);
+      await deleteCachedPhoto(slot);
+      await bumpGlobalVersion({ photos: { [slot]: '' } });
       return;
     }
-    if (photo.dataUrl.length > 850000) {
-      throw new Error('Ukuran foto terlalu besar setelah kompresi. Coba pilih foto lain.');
+    if (photo.dataUrl.length > MAX_PHOTO_BASE64_CHARS) {
+      throw new Error('Ukuran foto terlalu besar (maksimal 250 KB setelah kompresi). Coba pilih foto lain.');
     }
-    await setDoc(ref, {
+    const cleanPhoto: BackgroundPhotoDoc = {
       slot,
       dataUrl: photo.dataUrl,
       luminance: Math.round(clamp(photo.luminance, 0, 255, 128)),
       transform: normalizeTransform(photo.transform),
+    };
+    await setDoc(ref, {
+      ...cleanPhoto,
       updatedAt: serverTimestamp(),
     });
+    const nextVersion = makeVersionTag();
+    await setCachedPhoto(slot, cleanPhoto, nextVersion);
+    await bumpGlobalVersion({ photos: { [slot]: nextVersion } });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `appearance/${docId}`);
   }
@@ -211,7 +322,7 @@ function computeCanvasLuminance(ctx: CanvasRenderingContext2D, w: number, h: num
   return Math.round(sum / total);
 }
 
-/** Compress uploaded photo to max 1600px longest side and <= 600 KB JPEG */
+/** Compress uploaded photo to max 1280px longest side and <= 250 KB JPEG */
 export async function compressBackgroundFile(
   file: File
 ): Promise<{ dataUrl: string; luminance: number }> {
@@ -247,30 +358,33 @@ export async function compressBackgroundFile(
 
   const luminance = computeCanvasLuminance(ctx, targetW, targetH);
 
-  // Iteratively lower quality / dimensions until under 600 KB binary (~800k base64 chars)
-  let quality = 0.86;
-  let dataUrl = canvas.toDataURL('image/jpeg', quality);
   const estimateBytes = (url: string) => Math.floor(((url.length - url.indexOf(',') - 1) * 3) / 4);
 
-  while (estimateBytes(dataUrl) > MAX_PHOTO_BYTES && quality > 0.42) {
-    quality -= 0.1;
+  // Iteratively lower quality / dimensions until <= 250 KB binary
+  let quality = 0.82;
+  let dataUrl = canvas.toDataURL('image/jpeg', quality);
+  while (estimateBytes(dataUrl) > MAX_PHOTO_BYTES && quality > 0.35) {
+    quality -= 0.08;
     dataUrl = canvas.toDataURL('image/jpeg', quality);
   }
 
-  if (estimateBytes(dataUrl) > MAX_PHOTO_BYTES) {
-    const shrink = 0.72;
+  let currentCanvas = canvas;
+  let attempts = 0;
+  while (estimateBytes(dataUrl) > MAX_PHOTO_BYTES && attempts < 4) {
+    attempts++;
+    const shrink = 0.78;
     const sCanvas = document.createElement('canvas');
-    sCanvas.width = Math.max(1, Math.round(targetW * shrink));
-    sCanvas.height = Math.max(1, Math.round(targetH * shrink));
+    sCanvas.width = Math.max(320, Math.round(currentCanvas.width * shrink));
+    sCanvas.height = Math.max(320, Math.round(currentCanvas.height * shrink));
     const sCtx = sCanvas.getContext('2d');
-    if (sCtx) {
-      sCtx.drawImage(canvas, 0, 0, sCanvas.width, sCanvas.height);
-      dataUrl = sCanvas.toDataURL('image/jpeg', 0.68);
-    }
+    if (!sCtx) break;
+    sCtx.drawImage(currentCanvas, 0, 0, sCanvas.width, sCanvas.height);
+    currentCanvas = sCanvas;
+    dataUrl = currentCanvas.toDataURL('image/jpeg', Math.max(0.45, quality));
   }
 
   if (estimateBytes(dataUrl) > MAX_PHOTO_BYTES) {
-    throw new Error('Foto masih terlalu besar (>600 KB). Coba gunakan foto dengan resolusi lebih ringan.');
+    throw new Error('Foto masih terlalu besar (>250 KB). Coba gunakan foto dengan resolusi lebih ringan.');
   }
 
   return { dataUrl, luminance };
@@ -450,6 +564,9 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
 export interface AppearancePdfOptions {
   coverBgJpeg?: string;
   pageBgJpeg?: string;
+  /** Gambar template unggahan, dipakai apa adanya (tanpa blur/lapisan putih) */
+  coverTemplate?: string;
+  pageTemplate?: string;
   cardOpacity?: number; // 0.45 - 0.96
   cardRadius?: number; // 14 - 36
   accentHex?: string;
@@ -458,20 +575,48 @@ export interface AppearancePdfOptions {
 
 export async function buildAppearancePdfOptions(
   config: AppearanceConfig,
-  photos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>>
+  photos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>>,
+  options?: { skipFetch?: boolean }
 ): Promise<AppearancePdfOptions> {
-  const coverPhoto = photos.pdf_cover ?? photos.login ?? null;
-  const pagePhoto = photos.pdf_page ?? photos.pdf_cover ?? photos.member ?? null;
-  const coverTransform = photos.pdf_cover
+  let effectivePhotos = photos;
+
+  // Load PDF photos strictly on demand (from IndexedDB cache or Firestore if version changed)
+  if (!options?.skipFetch) {
+    const [pdfCover, pdfPage] = await Promise.all([
+      photos.pdf_cover !== undefined
+        ? Promise.resolve(photos.pdf_cover)
+        : loadBackgroundPhotoForSlot('pdf_cover', config),
+      photos.pdf_page !== undefined
+        ? Promise.resolve(photos.pdf_page)
+        : loadBackgroundPhotoForSlot('pdf_page', config),
+    ]);
+    const nextMap: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>> = { ...photos };
+    if (pdfCover) nextMap.pdf_cover = pdfCover;
+    if (pdfPage) nextMap.pdf_page = pdfPage;
+
+    if (!nextMap.pdf_cover && nextMap.login === undefined) {
+      const loginFallback = await loadBackgroundPhotoForSlot('login', config);
+      if (loginFallback) nextMap.login = loginFallback;
+    }
+    if (!nextMap.pdf_page && !nextMap.pdf_cover && nextMap.member === undefined) {
+      const memberFallback = await loadBackgroundPhotoForSlot('member', config);
+      if (memberFallback) nextMap.member = memberFallback;
+    }
+    effectivePhotos = nextMap;
+  }
+
+  const coverPhoto = effectivePhotos.pdf_cover ?? effectivePhotos.login ?? null;
+  const pagePhoto = effectivePhotos.pdf_page ?? effectivePhotos.pdf_cover ?? effectivePhotos.member ?? null;
+  const coverTransform = effectivePhotos.pdf_cover
     ? config.transforms.pdf_cover
-    : photos.login
+    : effectivePhotos.login
       ? config.transforms.login
       : undefined;
-  const pageTransform = photos.pdf_page
+  const pageTransform = effectivePhotos.pdf_page
     ? config.transforms.pdf_page
-    : photos.pdf_cover
+    : effectivePhotos.pdf_cover
       ? config.transforms.pdf_cover
-      : photos.member
+      : effectivePhotos.member
         ? config.transforms.member
         : undefined;
 
@@ -494,6 +639,8 @@ export async function buildAppearancePdfOptions(
   return {
     coverBgJpeg: coverBgJpeg || undefined,
     pageBgJpeg: pageBgJpeg || undefined,
+    coverTemplate: effectivePhotos.pdf_cover?.dataUrl,
+    pageTemplate: effectivePhotos.pdf_page?.dataUrl,
     cardOpacity: Math.max(0.45, Math.min(0.96, config.pdfCardOpacity / 100)),
     cardRadius: Math.max(12, Math.min(28, config.cardRadius)),
     accentHex: accent.main,

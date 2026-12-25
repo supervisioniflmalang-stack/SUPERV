@@ -4,12 +4,15 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import {
-  loadAppearanceBundle,
+  loadAppearanceConfigWithCache,
+  loadBackgroundPhotoForSlot,
   normalizeAppearanceConfig,
+  readCachedAppearanceConfig,
   readDeviceAppearancePrefs,
   saveDeviceAppearancePrefs,
 } from './appearanceService';
@@ -41,7 +44,8 @@ interface AppearanceContextValue {
     nextPhotos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>>
   ) => void;
   updateDevicePrefs: (patch: Partial<DeviceAppearancePrefs>) => void;
-  refreshAppearance: () => Promise<void>;
+  ensureSlotsLoaded: (slots: BackgroundSlot[], force?: boolean) => Promise<void>;
+  refreshAppearance: (force?: boolean) => Promise<void>;
   isDarkBackdrop: boolean;
   effectiveAnimations: boolean;
   effectiveReduceGlass: boolean;
@@ -57,6 +61,7 @@ const AppearanceContext = createContext<AppearanceContextValue>({
   setPreviewDraft: () => {},
   setSavedAppearance: () => {},
   updateDevicePrefs: () => {},
+  ensureSlotsLoaded: async () => {},
   refreshAppearance: async () => {},
   isDarkBackdrop: false,
   effectiveAnimations: true,
@@ -100,8 +105,8 @@ function applyCssTokens(
 }
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
-  const [savedConfig, setSavedConfig] = useState<AppearanceConfig>(() =>
-    normalizeAppearanceConfig(null)
+  const [savedConfig, setSavedConfig] = useState<AppearanceConfig>(
+    () => readCachedAppearanceConfig() ?? normalizeAppearanceConfig(null)
   );
   const [savedPhotos, setSavedPhotos] = useState<
     Partial<Record<BackgroundSlot, BackgroundPhotoDoc>>
@@ -114,18 +119,72 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     readDeviceAppearancePrefs()
   );
   const [activeSlot, setActiveSlot] = useState<BackgroundSlot>('login');
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(() => readCachedAppearanceConfig() !== null);
 
-  const refreshAppearance = useCallback(async () => {
-    const bundle = await loadAppearanceBundle();
-    setSavedConfig(bundle.config);
-    setSavedPhotos(bundle.photos);
-    setLoaded(true);
+  // Track slots already resolved during this session so we never re-fetch on slot switch
+  const resolvedSlotsRef = useRef<Set<BackgroundSlot>>(new Set());
+  const savedConfigRef = useRef(savedConfig);
+  savedConfigRef.current = savedConfig;
+
+  const ensureSlotsLoaded = useCallback(async (slots: BackgroundSlot[], force = false) => {
+    const targets = force
+      ? slots
+      : slots.filter((slot) => !resolvedSlotsRef.current.has(slot));
+    if (targets.length === 0) return;
+
+    targets.forEach((s) => resolvedSlotsRef.current.add(s));
+    const entries = await Promise.all(
+      targets.map(async (slot) => {
+        const photo = await loadBackgroundPhotoForSlot(slot, savedConfigRef.current, { force });
+        return [slot, photo] as const;
+      })
+    );
+
+    setSavedPhotos((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const [slot, photo] of entries) {
+        if (photo) {
+          next[slot] = photo;
+          changed = true;
+        } else if (slot in next) {
+          delete next[slot];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, []);
 
+  // Boot: load ONLY config (versioned) + activeSlot photo lazily (NEVER preload PDF or other pages)
+  const refreshAppearance = useCallback(
+    async (force = false) => {
+      const nextCfg = await loadAppearanceConfigWithCache(force);
+      savedConfigRef.current = nextCfg;
+      setSavedConfig(nextCfg);
+      setLoaded(true);
+      await ensureSlotsLoaded([activeSlot], force);
+    },
+    [activeSlot, ensureSlotsLoaded]
+  );
+
   useEffect(() => {
-    refreshAppearance();
-  }, [refreshAppearance]);
+    let active = true;
+    loadAppearanceConfigWithCache(false).then((nextCfg) => {
+      if (!active) return;
+      savedConfigRef.current = nextCfg;
+      setSavedConfig(nextCfg);
+      setLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Whenever the visible page slot changes (login / member / admin), load ONLY that slot
+  useEffect(() => {
+    void ensureSlotsLoaded([activeSlot], false);
+  }, [activeSlot, ensureSlotsLoaded]);
 
   const effectiveConfig = previewDraft?.config ?? savedConfig;
   const effectivePhotos = previewDraft?.photos ?? savedPhotos;
@@ -157,8 +216,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       nextConfig: AppearanceConfig,
       nextPhotos: Partial<Record<BackgroundSlot, BackgroundPhotoDoc>>
     ) => {
-      setSavedConfig(normalizeAppearanceConfig(nextConfig));
+      const normalized = normalizeAppearanceConfig(nextConfig);
+      savedConfigRef.current = normalized;
+      setSavedConfig(normalized);
       setSavedPhotos(nextPhotos);
+      resolvedSlotsRef.current = new Set(['login', 'member', 'admin', 'pdf_cover', 'pdf_page']);
       setPreviewDraft(null);
     },
     []
@@ -174,6 +236,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       setPreviewDraft,
       setSavedAppearance,
       updateDevicePrefs,
+      ensureSlotsLoaded,
       refreshAppearance,
       isDarkBackdrop,
       effectiveAnimations: effectiveConfig.animationsEnabled && !devicePrefs.disableAnimations,
@@ -187,6 +250,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       activeSlot,
       setSavedAppearance,
       updateDevicePrefs,
+      ensureSlotsLoaded,
       refreshAppearance,
       isDarkBackdrop,
       loaded,

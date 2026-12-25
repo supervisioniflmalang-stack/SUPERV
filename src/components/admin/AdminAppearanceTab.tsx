@@ -9,7 +9,6 @@ import {
   Trash2,
   Undo2,
   Upload,
-  X,
   FileText,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent } from 'react';
@@ -41,6 +40,7 @@ import { generateRaportPdfBlob } from '../../lib/raportPdf';
 import { resolveLogoDisplayConfig } from '../../lib/raportUtils';
 import type { PublishedRaport } from '../../lib/types';
 import { BrandLogo } from '../BrandLogo';
+import { Modal } from '../Modal';
 
 interface AdminAppearanceTabProps {
   periodName: string;
@@ -75,8 +75,18 @@ function clonePhotos(
 
 export function AdminAppearanceTab({ periodName, onNotify }: AdminAppearanceTabProps) {
   const { branding } = useBranding();
-  const { config: liveConfig, photos: livePhotos, setPreviewDraft, setSavedAppearance } =
-    useAppearance();
+  const {
+    config: liveConfig,
+    photos: livePhotos,
+    setPreviewDraft,
+    setSavedAppearance,
+    ensureSlotsLoaded,
+  } = useAppearance();
+
+  // Lazily load all 5 photo slots only when the admin opens Tampilan
+  useEffect(() => {
+    void ensureSlotsLoaded(ALL_BG_SLOTS);
+  }, [ensureSlotsLoaded]);
 
   const [savedSnapshotConfig, setSavedSnapshotConfig] = useState<AppearanceConfig>(() =>
     cloneConfig(liveConfig)
@@ -305,7 +315,9 @@ export function AdminAppearanceTab({ periodName, onNotify }: AdminAppearanceTabP
   const handleOpenSamplePdf = async () => {
     setBuildingPdf(true);
     try {
-      const appearancePdf = await buildAppearancePdfOptions(draftConfig, draftPhotos);
+      const appearancePdf = await buildAppearancePdfOptions(draftConfig, draftPhotos, {
+        skipFetch: true,
+      });
       const sampleSnapshot: PublishedRaport = {
         memberId: 'sample',
         codeHash: '0'.repeat(64),
@@ -552,7 +564,7 @@ export function AdminAppearanceTab({ periodName, onNotify }: AdminAppearanceTabP
               <div>
                 <h3 className="text-[18px] font-bold text-[#0F2544]">Foto Latar per Halaman</h3>
                 <p className="text-[13px] text-[#52637A]">
-                  Otomatis dikompres di browser (maks. 1600 px, 600 KB) agar cepat dibuka di HP.
+                  Otomatis dikompres di browser (maks. 1280 px, 250 KB) agar cepat dibuka di HP.
                 </p>
               </div>
             </div>
@@ -925,35 +937,25 @@ export function AdminAppearanceTab({ periodName, onNotify }: AdminAppearanceTabP
       </div>
 
       {/* PDF Sample Preview Modal */}
-      {pdfPreviewUrl && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#09182E]/50 animate-backdrop-fade"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-4xl h-[92dvh] sm:h-[90vh] glass-modal animate-sheet-up rounded-t-[28px] sm:rounded-[28px] overflow-hidden flex flex-col">
-            <div className="px-5 py-3.5 border-b border-[#0F2544]/10 flex items-center justify-between gap-3">
-              <h3 className="text-[17px] font-bold text-[#0F2544]">Contoh PDF Raport (Draf Tampilan)</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  URL.revokeObjectURL(pdfPreviewUrl);
-                  setPdfPreviewUrl(null);
-                }}
-                className="w-11 h-11 rounded-full flex items-center justify-center text-[#52637A] hover:bg-[#0F2544]/8 cursor-pointer press-scale"
-                aria-label="Tutup pratinjau PDF"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <iframe
-              title="Contoh PDF Tampilan"
-              src={pdfPreviewUrl}
-              className="flex-1 w-full bg-[#E2E8F0]"
-            />
-          </div>
-        </div>
-      )}
+      <Modal
+        open={Boolean(pdfPreviewUrl)}
+        onClose={() => {
+          if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+          setPdfPreviewUrl(null);
+        }}
+        title="Contoh PDF Raport (Draf Tampilan)"
+        size="4xl"
+        fullHeight
+        noBodyPadding
+      >
+        {pdfPreviewUrl && (
+          <iframe
+            title="Contoh PDF Tampilan"
+            src={pdfPreviewUrl}
+            className="w-full h-full min-h-[60dvh] bg-[#E2E8F0] block"
+          />
+        )}
+      </Modal>
     </div>
   );
 }

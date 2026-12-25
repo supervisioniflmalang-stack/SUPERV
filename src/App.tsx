@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AdminPortal } from './components/admin/AdminPortal';
 import { AppBackground } from './components/AppBackground';
+import { CopyCodeDialog } from './components/CopyCodeDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MemberAssessmentView } from './components/MemberAssessmentView';
 import { MemberCompleteView } from './components/MemberCompleteView';
@@ -16,6 +17,7 @@ import { useAppearance } from './lib/AppearanceContext';
 import { DEFAULT_SUBTITLE } from './lib/constants';
 import { testConnection } from './lib/firebase';
 import {
+  clearMemberRatersCache,
   clearMemberSession,
   fetchMemberBundle,
   getActivePeriodInfo,
@@ -116,6 +118,7 @@ export default function App() {
     if (!bundle) return;
     const msLeft = bundle.session.expiresAt - Date.now();
     if (msLeft <= 0) {
+      clearMemberRatersCache(bundle.session.periodId, bundle.session.codeHash);
       clearMemberSession();
       setBundle(null);
       setActiveAssignment(null);
@@ -124,6 +127,7 @@ export default function App() {
       return;
     }
     const timer = window.setTimeout(() => {
+      clearMemberRatersCache(bundle.session.periodId, bundle.session.codeHash);
       clearMemberSession();
       setBundle(null);
       setActiveAssignment(null);
@@ -141,6 +145,9 @@ export default function App() {
   };
 
   const handleMemberLogout = () => {
+    if (bundle) {
+      clearMemberRatersCache(bundle.session.periodId, bundle.session.codeHash);
+    }
     clearMemberSession();
     setBundle(null);
     setActiveAssignment(null);
@@ -299,6 +306,7 @@ export default function App() {
         )}
       </div>
 
+      <CopyCodeDialog />
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </ErrorBoundary>
   );
