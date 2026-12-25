@@ -127,29 +127,70 @@ export function renderEmail(p: {
   ].join('; ');
 
   return `<!DOCTYPE html>
-<html lang="id">
+<html lang="id" style="color-scheme:light only;">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="color-scheme" content="light">
-  <meta name="supported-color-schemes" content="light">
+  <meta name="color-scheme" content="light only">
+  <meta name="supported-color-schemes" content="light only">
   <title>Portal Anggota IFL</title>
+  <style>
+    :root { color-scheme: light only; supported-color-schemes: light only; }
+    body, table, td, p, h1, a, span, div { color-scheme: light only; }
+    @media (prefers-color-scheme: dark) {
+      body, .email-bg { background-color: #DFF3F4 !important; color: #0F2544 !important; }
+      .email-header { background-color: #FFFFFF !important; color: #0F2544 !important; }
+      .email-header-text { color: #0F2544 !important; }
+      .email-header-sub { color: #334E68 !important; }
+      .email-hero { background-color: #0C1F3A !important; color: #FFFFFF !important; }
+      .email-hero-kicker { color: #5EEAD4 !important; }
+      .email-hero-title { color: #FFFFFF !important; }
+      .email-hero-text { color: #E2E8F0 !important; }
+      .email-card { background-color: #FFFFFF !important; color: #0F2544 !important; }
+      .email-greeting { color: #0F2544 !important; }
+      .email-body-text { color: #334E68 !important; }
+      .email-code-label { color: #0F2544 !important; }
+      .email-code-well { background-color: #F4F7FA !important; color: #0F2544 !important; }
+      .email-code-text { color: #0F2544 !important; }
+      .email-btn-secondary { background-color: #FFFFFF !important; color: #0F2544 !important; }
+      .email-btn-primary { background-color: #0B6B63 !important; color: #FFFFFF !important; }
+      .email-link { color: #0B6B63 !important; }
+      .email-footer { color: #1E3454 !important; }
+      .email-footer-sub { color: #334E68 !important; }
+    }
+    [data-ogsb] .email-bg { background-color: #DFF3F4 !important; }
+    [data-ogsb] .email-header { background-color: #FFFFFF !important; }
+    [data-ogsc] .email-header-text, [data-ogsc] .email-greeting, [data-ogsc] .email-code-label, [data-ogsc] .email-code-text { color: #0F2544 !important; }
+    [data-ogsc] .email-header-sub, [data-ogsc] .email-body-text, [data-ogsc] .email-footer-sub { color: #334E68 !important; }
+    [data-ogsb] .email-hero { background-color: #0C1F3A !important; }
+    [data-ogsc] .email-hero-kicker { color: #5EEAD4 !important; }
+    [data-ogsc] .email-hero-title { color: #FFFFFF !important; }
+    [data-ogsc] .email-hero-text { color: #E2E8F0 !important; }
+    [data-ogsb] .email-card { background-color: #FFFFFF !important; }
+    [data-ogsb] .email-code-well { background-color: #F4F7FA !important; }
+    [data-ogsb] .email-btn-secondary { background-color: #FFFFFF !important; }
+    [data-ogsc] .email-btn-secondary { color: #0F2544 !important; }
+    [data-ogsb] .email-btn-primary { background-color: #0B6B63 !important; }
+    [data-ogsc] .email-btn-primary { color: #FFFFFF !important; }
+    [data-ogsc] .email-link { color: #0B6B63 !important; }
+    [data-ogsc] .email-footer { color: #1E3454 !important; }
+  </style>
 </head>
-<body style="margin:0; padding:0; background-color:#DFF3F4; -webkit-font-smoothing:antialiased;">
-<table ${table} bgcolor="#DFF3F4" style="${outerBg}">
+<body class="email-bg" bgcolor="#DFF3F4" style="margin:0; padding:0; background-color:#DFF3F4; color:#0F2544; color-scheme:light only; -webkit-font-smoothing:antialiased;">
+<table class="email-bg" ${table} bgcolor="#DFF3F4" style="${outerBg}">
   <tr>
     <td align="center" style="padding:26px 14px 32px;">
       <table ${table} style="max-width:560px; width:100%;">
         <!-- Floating Liquid Glass Header -->
         <tr>
           <td style="padding:0 0 16px;">
-            <table ${table} style="${glassHeader}">
+            <table class="email-header" ${table} bgcolor="#FFFFFF" style="${glassHeader}">
               <tr>
                 <td align="left" style="vertical-align:middle;">
                   <span style="${brandMark}">IFL</span>
-                  <span style="display:inline-block; margin-left:10px; font-size:15px; font-weight:700; color:#0F2544; letter-spacing:-0.02em; vertical-align:middle;">Portal Anggota IFL</span>
+                  <span class="email-header-text" style="display:inline-block; margin-left:10px; font-size:15px; font-weight:700; color:#0F2544; letter-spacing:-0.02em; vertical-align:middle;">Portal Anggota IFL</span>
                 </td>
-                <td align="right" style="vertical-align:middle; font-size:12px; font-weight:600; color:#334E68; white-space:nowrap;">
+                <td class="email-header-sub" align="right" style="vertical-align:middle; font-size:12px; font-weight:600; color:#334E68; white-space:nowrap;">
                   Evaluasi Internal
                 </td>
               </tr>
@@ -159,13 +200,13 @@ export function renderEmail(p: {
 
         <!-- Navy Liquid Glass Hero -->
         <tr>
-          <td bgcolor="#0C1F3A" style="${heroGlass}">
-            <p style="margin:0 0 12px; font-size:13px; font-weight:600; letter-spacing:0.01em; color:#5EEAD4;">${p.kickerHtml}</p>
-            <h1 style="margin:0; font-size:28px; line-height:1.18; font-weight:700; letter-spacing:-0.025em; color:#FFFFFF;">${p.titleHtml}</h1>
-            <p style="margin:12px 0 0; font-size:15px; line-height:1.58; color:rgba(255,255,255,0.90);">${p.leadHtml}</p>
+          <td class="email-hero" bgcolor="#0C1F3A" style="${heroGlass}">
+            <p class="email-hero-kicker" style="margin:0 0 12px; font-size:13px; font-weight:600; letter-spacing:0.01em; color:#5EEAD4;">${p.kickerHtml}</p>
+            <h1 class="email-hero-title" style="margin:0; font-size:28px; line-height:1.18; font-weight:700; letter-spacing:-0.025em; color:#FFFFFF;">${p.titleHtml}</h1>
+            <p class="email-hero-text" style="margin:12px 0 0; font-size:15px; line-height:1.58; color:#E2E8F0;">${p.leadHtml}</p>
             <table ${table} style="margin-top:20px;">
               <tr>
-                <td style="border-top:1px solid rgba(255,255,255,0.20); padding-top:14px; font-size:12px; font-weight:500; color:rgba(255,255,255,0.82); letter-spacing:0.005em;">
+                <td class="email-hero-text" style="border-top:1px solid rgba(255,255,255,0.20); padding-top:14px; font-size:12px; font-weight:500; color:#DCE7F3; letter-spacing:0.005em;">
                   Akses pribadi &amp; terlindungi &middot; Indonesian Future Leaders Malang
                 </td>
               </tr>
@@ -177,33 +218,33 @@ export function renderEmail(p: {
 
         <!-- Frosted White Liquid Glass Card -->
         <tr>
-          <td bgcolor="#FFFFFF" style="${bodyGlass}">
-            <p style="margin:0 0 10px; font-size:17px; line-height:1.45; color:#0F2544; letter-spacing:-0.01em;">${p.greetingHtml}</p>
-            <div style="font-size:15px; line-height:1.68; color:#334E68;">
+          <td class="email-card" bgcolor="#FFFFFF" style="${bodyGlass}">
+            <p class="email-greeting" style="margin:0 0 10px; font-size:17px; line-height:1.45; color:#0F2544; letter-spacing:-0.01em;">${p.greetingHtml}</p>
+            <div class="email-body-text" style="font-size:15px; line-height:1.68; color:#334E68;">
               ${p.bodyHtml}
             </div>
 
-            <p style="margin:24px 0 10px; font-size:14px; font-weight:600; color:#0F2544;">${p.codeLabel}</p>
+            <p class="email-code-label" style="margin:24px 0 10px; font-size:14px; font-weight:600; color:#0F2544;">${p.codeLabel}</p>
             <table ${table}>
               <tr>
-                <td align="center" bgcolor="#F4F7FA" style="${codeWell}">
-                  <span style="font-family:${MONO}; font-size:32px; line-height:1.1; font-weight:700; letter-spacing:10px; padding-left:10px; color:#0F2544; font-variant-numeric:tabular-nums; -webkit-user-select:all; user-select:all;">${p.codeHtml}</span>
+                <td class="email-code-well" align="center" bgcolor="#F4F7FA" style="${codeWell}">
+                  <span class="email-code-text" style="font-family:${MONO}; font-size:32px; line-height:1.1; font-weight:700; letter-spacing:10px; padding-left:10px; color:#0F2544; font-variant-numeric:tabular-nums; -webkit-user-select:all; user-select:all;">${p.codeHtml}</span>
                 </td>
               </tr>
             </table>
 
             <p style="margin:14px 0 0; text-align:center;">
-              <a href="${p.copyUrlHtml}" target="_blank" style="${secondaryBtn}">Salin kode</a>
+              <a class="email-btn-secondary" href="${p.copyUrlHtml}" target="_blank" style="${secondaryBtn}">Salin kode</a>
             </p>
-            <p style="margin:10px 0 24px; font-size:13px; line-height:1.55; color:#334E68; text-align:center;">${p.codeNote}</p>
+            <p class="email-body-text" style="margin:10px 0 24px; font-size:13px; line-height:1.55; color:#334E68; text-align:center;">${p.codeNote}</p>
 
-            <a href="${p.ctaUrlHtml}" target="_blank" style="${primaryBtn}">${p.ctaLabel}</a>
+            <a class="email-btn-primary" href="${p.ctaUrlHtml}" target="_blank" style="${primaryBtn}">${p.ctaLabel}</a>
 
             <table ${table} style="margin-top:22px;">
               <tr>
-                <td style="border-top:1px solid rgba(15,37,68,0.10); padding-top:16px; font-size:12px; line-height:1.6; color:#334E68; text-align:center;">
+                <td class="email-body-text" style="border-top:1px solid rgba(15,37,68,0.10); padding-top:16px; font-size:12px; line-height:1.6; color:#334E68; text-align:center;">
                   Tombol tidak bisa dibuka? Salin tautan ini ke browser:<br>
-                  <a href="${p.ctaUrlHtml}" style="color:#0B6B63; font-weight:600; text-decoration:none; word-break:break-all;">${p.ctaUrlHtml}</a>
+                  <a class="email-link" href="${p.ctaUrlHtml}" style="color:#0B6B63; font-weight:600; text-decoration:none; word-break:break-all;">${p.ctaUrlHtml}</a>
                 </td>
               </tr>
             </table>
@@ -212,9 +253,9 @@ export function renderEmail(p: {
 
         <!-- Quiet Footer -->
         <tr>
-          <td style="padding:20px 10px 0; font-size:13px; line-height:1.6; color:#1E3454; text-align:center;">
+          <td class="email-footer" style="padding:20px 10px 0; font-size:13px; line-height:1.6; color:#1E3454; text-align:center;">
             <strong>Salam, Supervision &amp; Recruitment</strong> (Human Resources Development)<br>
-            <span style="font-size:12px; color:#334E68;">Email otomatis. Jaga kerahasiaan kodemu dan jangan membalas pesan ini.</span>
+            <span class="email-footer-sub" style="font-size:12px; color:#334E68;">Email otomatis. Jaga kerahasiaan kodemu dan jangan membalas pesan ini.</span>
           </td>
         </tr>
       </table>

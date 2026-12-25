@@ -128,6 +128,40 @@ export function truncate2(val: number): number {
   return shifted / 100;
 }
 
+export const KPI_MONTHS = [
+  { key: 'jan', label: 'Januari', short: 'Jan', col: 'kpi_januari', aliases: ['kpi_januari', 'nilai_kpi_januari', 'januari', 'kpi_jan', 'jan', 'january'] },
+  { key: 'feb', label: 'Februari', short: 'Feb', col: 'kpi_februari', aliases: ['kpi_februari', 'nilai_kpi_februari', 'februari', 'kpi_feb', 'feb', 'february'] },
+  { key: 'mar', label: 'Maret', short: 'Mar', col: 'kpi_maret', aliases: ['kpi_maret', 'nilai_kpi_maret', 'maret', 'kpi_mar', 'mar', 'march'] },
+  { key: 'apr', label: 'April', short: 'Apr', col: 'kpi_april', aliases: ['kpi_april', 'nilai_kpi_april', 'april', 'kpi_apr', 'apr'] },
+  { key: 'mei', label: 'Mei', short: 'Mei', col: 'kpi_mei', aliases: ['kpi_mei', 'nilai_kpi_mei', 'mei', 'kpi_may', 'may'] },
+  { key: 'jun', label: 'Juni', short: 'Jun', col: 'kpi_juni', aliases: ['kpi_juni', 'nilai_kpi_juni', 'juni', 'kpi_jun', 'jun', 'june'] },
+  { key: 'jul', label: 'Juli', short: 'Jul', col: 'kpi_juli', aliases: ['kpi_juli', 'nilai_kpi_juli', 'juli', 'kpi_jul', 'jul', 'july'] },
+  { key: 'agu', label: 'Agustus', short: 'Agu', col: 'kpi_agustus', aliases: ['kpi_agustus', 'nilai_kpi_agustus', 'agustus', 'kpi_agu', 'agu', 'aug', 'august'] },
+  { key: 'sep', label: 'September', short: 'Sep', col: 'kpi_september', aliases: ['kpi_september', 'nilai_kpi_september', 'september', 'kpi_sep', 'sep'] },
+  { key: 'okt', label: 'Oktober', short: 'Okt', col: 'kpi_oktober', aliases: ['kpi_oktober', 'nilai_kpi_oktober', 'oktober', 'kpi_okt', 'okt', 'oct', 'october'] },
+  { key: 'nov', label: 'November', short: 'Nov', col: 'kpi_november', aliases: ['kpi_november', 'nilai_kpi_november', 'november', 'kpi_nov', 'nov'] },
+  { key: 'des', label: 'Desember', short: 'Des', col: 'kpi_desember', aliases: ['kpi_desember', 'nilai_kpi_desember', 'desember', 'kpi_des', 'des', 'dec', 'december'] },
+] as const;
+
+export type KpiMonthKey = (typeof KPI_MONTHS)[number]['key'];
+
+export function computeKpiMonthlyAverage(
+  monthly?: Record<string, number | null | undefined>
+): { average: number | null; count: number } {
+  if (!monthly) return { average: null, count: 0 };
+  let sum = 0;
+  let count = 0;
+  for (const m of KPI_MONTHS) {
+    const val = monthly[m.key];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 100) {
+      sum += val;
+      count += 1;
+    }
+  }
+  if (count === 0) return { average: null, count: 0 };
+  return { average: truncate2(sum / count), count };
+}
+
 export function formatRaportScore(val: number | null | undefined): string {
   if (val === null || val === undefined || Number.isNaN(val)) return '—';
   return truncate2(val).toFixed(2).replace('.', ',');
@@ -135,7 +169,7 @@ export function formatRaportScore(val: number | null | undefined): string {
 
 export function formatWeightPct(val: number, isEqualMode = false): string {
   if (isEqualMode) return '33,33%';
-  return `${Number(val.toFixed(2)).toString().replace('.', ',')}%`;
+  return `${truncate2(val).toFixed(2).replace('.', ',')}%`;
 }
 
 export function determineGrade(
@@ -342,11 +376,14 @@ export function computeRaportForMember(params: {
   const scaleItems = questionItems.filter((q) => q.type === 'scale');
   const textItems = questionItems.filter((q) => q.type === 'text');
 
-  // 1. KPI Individu
+  // 1. KPI Individu (average of filled monthly KPIs if available, else legacy single kpiScore)
+  const monthlyAvg = computeKpiMonthlyAverage(input?.kpiMonthly);
   const kpiScore =
-    input?.kpiScore !== null && input?.kpiScore !== undefined && !Number.isNaN(input.kpiScore)
-      ? truncate2(input.kpiScore)
-      : null;
+    monthlyAvg.average !== null
+      ? monthlyAvg.average
+      : input?.kpiScore !== null && input?.kpiScore !== undefined && !Number.isNaN(input.kpiScore)
+        ? truncate2(input.kpiScore)
+        : null;
   const kpiNote = input?.kpiNote ?? '';
 
   // 2. Kehadiran & Keaktifan
@@ -614,10 +651,19 @@ export function parseAndValidateKpiCsv(
   const idxNilai = headers.indexOf('nilai_kpi');
   const idxCatatan = headers.indexOf('catatan_atasan');
 
-  if (idxKode === -1 || idxNama === -1 || idxNilai === -1) {
+  // Detect any optional monthly KPI columns (Januari–Desember)
+  const monthCols: Array<{ key: KpiMonthKey; short: string; idx: number }> = [];
+  for (const m of KPI_MONTHS) {
+    const foundIdx = headers.findIndex((h) => (m.aliases as readonly string[]).includes(h));
+    if (foundIdx !== -1) {
+      monthCols.push({ key: m.key, short: m.short, idx: foundIdx });
+    }
+  }
+
+  if (idxKode === -1 || idxNama === -1 || (idxNilai === -1 && monthCols.length === 0)) {
     return {
       headerError:
-        'Header CSV tidak sesuai. Pastikan memuat kolom: kode, nama, nilai_kpi, catatan_atasan.',
+        'Header CSV tidak sesuai. Pastikan memuat kolom: kode, nama, minimal satu kolom bulan (kpi_januari..kpi_desember) atau nilai_kpi, serta catatan_atasan.',
       rows: [],
       errorCount: 1,
       warningCount: 0,
@@ -633,7 +679,7 @@ export function parseAndValidateKpiCsv(
   rows.forEach((cols, i) => {
     const kode = normalizeCodeString(cols[idxKode] ?? '');
     const nama = (cols[idxNama] ?? '').trim();
-    const nilaiRaw = (cols[idxNilai] ?? '').trim();
+    const nilaiRaw = idxNilai !== -1 ? (cols[idxNilai] ?? '').trim() : '';
     const catatan = idxCatatan !== -1 ? (cols[idxCatatan] ?? '') : '';
 
     const errors: string[] = [];
@@ -654,11 +700,55 @@ export function parseAndValidateKpiCsv(
       errors.push(`Nama tidak cocok (di sistem: "${matched.name}").`);
     }
 
-    const scoreRes = parseNumericScore(nilaiRaw);
-    if (scoreRes.error) {
-      errors.push(`KPI: ${scoreRes.error}`);
-    } else if (scoreRes.value === null) {
-      warnings.push('Nilai KPI kosong (akan ditandai belum lengkap).');
+    let monthlyValues: Record<string, number | null> | undefined;
+    let filledMonthLabels: string[] = [];
+    let finalScore: number | null = null;
+    let displayRaw = nilaiRaw;
+
+    if (monthCols.length > 0) {
+      monthlyValues = {};
+      for (const mc of monthCols) {
+        const cellRaw = (cols[mc.idx] ?? '').trim();
+        if (!cellRaw) {
+          monthlyValues[mc.key] = null;
+          continue;
+        }
+        const mRes = parseNumericScore(cellRaw);
+        if (mRes.error) {
+          errors.push(`KPI ${mc.short}: ${mRes.error}`);
+          monthlyValues[mc.key] = null;
+        } else {
+          monthlyValues[mc.key] = mRes.value;
+          if (mRes.value !== null) {
+            filledMonthLabels.push(mc.short);
+          }
+        }
+      }
+      const avgRes = computeKpiMonthlyAverage(monthlyValues);
+      if (avgRes.count > 0) {
+        finalScore = avgRes.average;
+        displayRaw = avgRes.average !== null ? formatRaportScore(avgRes.average) : '';
+      } else if (nilaiRaw) {
+        const legacyRes = parseNumericScore(nilaiRaw);
+        if (legacyRes.error) {
+          errors.push(`KPI: ${legacyRes.error}`);
+        } else {
+          finalScore = legacyRes.value;
+          displayRaw = legacyRes.value !== null ? formatRaportScore(legacyRes.value) : '';
+        }
+      } else {
+        warnings.push('Semua bulan KPI kosong (akan ditandai belum lengkap).');
+      }
+    } else {
+      const scoreRes = parseNumericScore(nilaiRaw);
+      if (scoreRes.error) {
+        errors.push(`KPI: ${scoreRes.error}`);
+      } else if (scoreRes.value === null) {
+        warnings.push('Nilai KPI kosong (akan ditandai belum lengkap).');
+      } else {
+        finalScore = scoreRes.value;
+        displayRaw = formatRaportScore(scoreRes.value);
+      }
     }
 
     if (errors.length > 0) errorCount++;
@@ -668,9 +758,11 @@ export function parseAndValidateKpiCsv(
       rowIndex: i + 2,
       kode,
       nama,
-      nilai_kpi: nilaiRaw,
+      nilai_kpi: displayRaw,
       catatan_atasan: catatan,
-      parsedScore: scoreRes.value,
+      parsedScore: finalScore,
+      monthlyValues,
+      filledMonthLabels,
       matchedMemberId: matched?.id,
       errors,
       warnings,

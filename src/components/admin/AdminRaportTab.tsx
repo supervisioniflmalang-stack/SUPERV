@@ -55,6 +55,7 @@ import {
 } from '../../lib/raportService';
 import {
   buildPublishedSnapshot,
+  computeKpiMonthlyAverage,
   computeRaportForMember,
   DEFAULT_RAPORT_CONFIG,
   formatRaportScore,
@@ -62,6 +63,7 @@ import {
   generate6DigitOtp,
   hasUnpublishedRaportChanges,
   isValidHttpUrl,
+  KPI_MONTHS,
   parseAndValidateAttendanceCsv,
   parseAndValidateKpiCsv,
   resolveLogoDisplayConfig,
@@ -111,6 +113,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
   // Edit single member input modal
   const [editMemberId, setEditMemberId] = useState<string | null>(null);
   const [editKpi, setEditKpi] = useState('');
+  const [editKpiMonthly, setEditKpiMonthly] = useState<Record<string, string>>({});
   const [editKpiNote, setEditKpiNote] = useState('');
   const [editAttendance, setEditAttendance] = useState('');
   const [editActiveness, setEditActiveness] = useState('');
@@ -125,6 +128,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     if (!editMemberId) return false;
     const current = JSON.stringify({
       kpi: editKpi,
+      kpiMonthly: editKpiMonthly,
       note: editKpiNote,
       att: editAttendance,
       act: editActiveness,
@@ -136,6 +140,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
   }, [
     editMemberId,
     editKpi,
+    editKpiMonthly,
     editKpiNote,
     editAttendance,
     editActiveness,
@@ -264,28 +269,36 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
   }, [members]);
 
-  // --- Weight validation ---
+  // --- Weight validation (allow 33.33 x 3 = 99.99 with automatic normalization) ---
   const weightSum = config.useEqualWeights
     ? 100
-    : Number((config.weights.kpi + config.weights.attendance + config.weights.peer).toFixed(2));
-  const weightSumValid = config.useEqualWeights || Math.abs(weightSum - 100) < 0.01;
+    : truncate2(config.weights.kpi + config.weights.attendance + config.weights.peer);
+  const weightSumValid = config.useEqualWeights || Math.abs(weightSum - 100) <= 0.02;
 
   // --- Single member edit modal ---
   const openEditModal = (c: ComputedRaport) => {
     const inp = inputs[c.member.id];
-    const kpi = inp?.kpiScore !== null && inp?.kpiScore !== undefined ? String(inp.kpiScore) : '';
+    const kpi =
+      inp?.kpiScore !== null && inp?.kpiScore !== undefined
+        ? formatRaportScore(inp.kpiScore)
+        : '';
+    const monthlyMap: Record<string, string> = {};
+    for (const m of KPI_MONTHS) {
+      const mv = inp?.kpiMonthly?.[m.key];
+      monthlyMap[m.key] = mv !== null && mv !== undefined ? formatRaportScore(mv) : '';
+    }
     const note = inp?.kpiNote ?? '';
     const att =
       inp?.attendanceScore !== null && inp?.attendanceScore !== undefined
-        ? String(inp.attendanceScore)
+        ? formatRaportScore(inp.attendanceScore)
         : '';
     const act =
       inp?.activenessScore !== null && inp?.activenessScore !== undefined
-        ? String(inp.activenessScore)
+        ? formatRaportScore(inp.activenessScore)
         : '';
     const peer =
       inp?.peerOverrideScore !== null && inp?.peerOverrideScore !== undefined
-        ? String(inp.peerOverrideScore)
+        ? formatRaportScore(inp.peerOverrideScore)
         : '';
     const atts = Array.isArray(inp?.individualAttachments)
       ? inp.individualAttachments.map((a) => ({ ...a }))
@@ -295,6 +308,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     setEditError(null);
     setEditMemberId(c.member.id);
     setEditKpi(kpi);
+    setEditKpiMonthly(monthlyMap);
     setEditKpiNote(note);
     setEditAttendance(att);
     setEditActiveness(act);
@@ -302,7 +316,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     setEditIndividualAttachments(atts);
     setEditManualUnlocked(unlock);
     setEditInitialSnapshot(
-      JSON.stringify({ kpi, note, att, act, peer, atts, unlock })
+      JSON.stringify({ kpi, kpiMonthly: monthlyMap, note, att, act, peer, atts, unlock })
     );
   };
 
@@ -327,13 +341,19 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
       if (Number.isNaN(n) || n < 0 || n > 100) return null;
       return truncate2(n);
     };
+    const parsedMonthly: Record<string, number | null> = {};
+    for (const m of KPI_MONTHS) {
+      parsedMonthly[m.key] = tryParse(editKpiMonthly[m.key] ?? '');
+    }
+    const monthlyAvg = computeKpiMonthlyAverage(parsedMonthly);
     const prev = inputs[editMemberId];
     return computeRaportForMember({
       member,
       period,
       input: {
         memberId: editMemberId,
-        kpiScore: tryParse(editKpi),
+        kpiScore: monthlyAvg.average !== null ? monthlyAvg.average : tryParse(editKpi),
+        kpiMonthly: parsedMonthly,
         kpiNote: editKpiNote,
         attendanceScore: tryParse(editAttendance),
         activenessScore: tryParse(editActiveness),
@@ -351,6 +371,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
   }, [
     editMemberId,
     editKpi,
+    editKpiMonthly,
     editKpiNote,
     editAttendance,
     editActiveness,
@@ -375,11 +396,23 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     }
     setEditError(null);
 
+    const monthlyClean: Record<string, number | null> = {};
+    for (const m of KPI_MONTHS) {
+      const mRes = parseOptional0100(editKpiMonthly[m.key] ?? '', `KPI ${m.label}`);
+      if (mRes.err) {
+        setEditError(mRes.err);
+        return;
+      }
+      monthlyClean[m.key] = mRes.val;
+    }
+    const monthlyAvg = computeKpiMonthlyAverage(monthlyClean);
+
     const kpiRes = parseOptional0100(editKpi, 'Nilai KPI');
     if (kpiRes.err) {
       setEditError(kpiRes.err);
       return;
     }
+    const resolvedKpiScore = monthlyAvg.average !== null ? monthlyAvg.average : kpiRes.val;
     const attRes = parseOptional0100(editAttendance, 'Nilai Kehadiran');
     if (attRes.err) {
       setEditError(attRes.err);
@@ -425,7 +458,8 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
       const prev = inputs[editMemberId];
       const nextInput: Omit<RaportInput, 'updatedAt'> = {
         memberId: editMemberId,
-        kpiScore: kpiRes.val,
+        kpiScore: resolvedKpiScore,
+        kpiMonthly: monthlyClean,
         kpiNote: editKpiNote,
         attendanceScore: attRes.val,
         activenessScore: actRes.val,
@@ -734,19 +768,24 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
     onNotify('success', 'CSV rekap raport seluruh anggota berhasil diunduh.');
   };
 
-  // --- CSV Templates pre-filled with all members ---
+  // --- CSV Templates pre-filled with all members (12 optional monthly KPI columns) ---
   const handleDownloadKpiTemplate = () => {
     downloadCsvFile(
       `template-kpi-${period.id}.csv`,
-      ['kode', 'nama', 'nilai_kpi', 'catatan_atasan'],
-      members.map((m) => [
-        m.code,
-        m.name,
-        inputs[m.id]?.kpiScore ?? '',
-        inputs[m.id]?.kpiNote ?? '',
-      ])
+      ['kode', 'nama', ...KPI_MONTHS.map((m) => m.col), 'catatan_atasan'],
+      members.map((m) => {
+        const inp = inputs[m.id];
+        const monthCells = KPI_MONTHS.map((mo) => {
+          const mv = inp?.kpiMonthly?.[mo.key];
+          return mv !== null && mv !== undefined ? truncate2(mv).toFixed(2) : '';
+        });
+        return [m.code, m.name, ...monthCells, inp?.kpiNote ?? ''];
+      })
     );
-    onNotify('success', 'Template KPI (terisi kode & nama semua anggota) berhasil diunduh.');
+    onNotify(
+      'success',
+      'Template KPI 12 bulan (opsional, terisi semua anggota termasuk Executive Director) berhasil diunduh.'
+    );
   };
 
   const handleDownloadAttendanceTemplate = () => {
@@ -800,6 +839,7 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
         valid.map((r) => ({
           memberId: r.matchedMemberId!,
           kpiScore: r.parsedScore,
+          kpiMonthly: r.monthlyValues,
           kpiNote: r.catatan_atasan,
         })),
         inputs
@@ -1319,8 +1359,10 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
               <div>
                 <h3 className="text-base font-bold text-[#0F2544]">1. Impor KPI Individu (CSV)</h3>
                 <p className="mt-1 text-xs sm:text-sm text-[#4A607A] leading-relaxed">
-                  Kolom: <span className="font-mono text-xs">kode, nama, nilai_kpi, catatan_atasan</span>.
-                  Alur: Executive Director menilai Direktur, Direktur menilai Manajer, Manajer menilai Staf.
+                  Kolom: <span className="font-mono text-xs">kode, nama, kpi_januari ... kpi_desember, catatan_atasan</span>{' '}
+                  (juga mendukung format lama <span className="font-mono text-xs">nilai_kpi</span>).
+                  Tidak semua bulan wajib diisi — rata-rata dihitung otomatis dari bulan yang terisi (2 angka di belakang koma).
+                  Alur: Executive Director menilai Direktur, Direktur menilai Manajer, Manajer menilai Staf (Executive Director juga memiliki nilai KPI).
                   Catatan boleh berisi koma dan baris baru.
                 </p>
               </div>
@@ -1422,7 +1464,8 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                           <th className="py-2.5 px-3 font-semibold text-[#334E68]">Baris</th>
                           <th className="py-2.5 px-3 font-semibold text-[#334E68]">Kode</th>
                           <th className="py-2.5 px-3 font-semibold text-[#334E68]">Nama</th>
-                          <th className="py-2.5 px-3 font-semibold text-[#334E68] text-right">KPI</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68]">Bulan Terisi</th>
+                          <th className="py-2.5 px-3 font-semibold text-[#334E68] text-right">Rata-rata KPI</th>
                           <th className="py-2.5 px-3 font-semibold text-[#334E68]">Validasi</th>
                         </tr>
                       </thead>
@@ -1432,7 +1475,16 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                             <td className="py-2.5 px-3 font-mono">{r.rowIndex}</td>
                             <td className="py-2.5 px-3 font-mono font-semibold">{r.kode}</td>
                             <td className="py-2.5 px-3">{r.nama}</td>
-                            <td className="py-2.5 px-3 text-right font-mono">{r.nilai_kpi || '—'}</td>
+                            <td className="py-2.5 px-3 text-xs text-[#334E68]">
+                              {r.filledMonthLabels && r.filledMonthLabels.length > 0
+                                ? `${r.filledMonthLabels.join(', ')} (${r.filledMonthLabels.length})`
+                                : r.parsedScore !== null
+                                  ? 'Nilai langsung'
+                                  : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-semibold">
+                              {r.parsedScore !== null ? formatRaportScore(r.parsedScore) : '—'}
+                            </td>
                             <td className="py-2.5 px-3">
                               {r.errors.length > 0 ? (
                                 <span className="text-[#B91C1C] font-medium">{r.errors.join(' ')}</span>
@@ -1657,10 +1709,28 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                     </div>
                   ))}
                 </div>
-                <p className={`text-xs font-semibold ${weightSumValid ? 'text-[#0F766E]' : 'text-[#B91C1C]'}`}>
-                  Total bobot: {formatWeightPct(weightSum, false)}{' '}
-                  {!weightSumValid && '(harus tepat 100%)'}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className={`text-xs font-semibold ${weightSumValid ? 'text-[#0F766E]' : 'text-[#B91C1C]'}`}>
+                    Total bobot: {formatWeightPct(weightSum, false)}{' '}
+                    {weightSumValid
+                      ? Math.abs(weightSum - 100) > 0
+                        ? '(otomatis dinormalisasi ke 100%)'
+                        : ''
+                      : '(harus tepat 100%, toleransi 99,98%–100,02%)'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        weights: { kpi: 33.34, attendance: 33.33, peer: 33.33 },
+                      }))
+                    }
+                    className="text-xs font-semibold text-[#0B6B63] hover:underline cursor-pointer"
+                  >
+                    Isi bagi rata (33,34 / 33,33 / 33,33)
+                  </button>
+                </div>
               </div>
             )}
           </section>
@@ -2060,10 +2130,20 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                   type="text"
                   inputMode="decimal"
                   placeholder="Kosongkan jika kosong"
-                  value={editKpi}
+                  disabled={KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '')}
+                  value={
+                    KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '')
+                      ? formatRaportScore(liveEditPreview?.kpiScore)
+                      : editKpi
+                  }
                   onChange={(e) => setEditKpi(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white font-mono text-[16px] text-[#0F2544]"
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white font-mono text-[16px] text-[#0F2544] disabled:bg-[#F4F7FA] disabled:text-[#334E68]"
                 />
+                {KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '') && (
+                  <p className="mt-1 text-[11px] font-medium text-[#0B6B63]">
+                    Otomatis dari rata-rata bulan terisi
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-[14px] font-semibold text-[#0F2544] mb-1">Kehadiran (0–100)</label>
@@ -2112,6 +2192,55 @@ export function AdminRaportTab({ data, currentAdminEmail, onNotify }: AdminRapor
                     Kembalikan ke otomatis
                   </button>
                 )}
+              </div>
+            </div>
+
+            {/* Rincian KPI per Bulan (12 bulan opsional) */}
+            <div className="p-3.5 rounded-2xl bg-[#F4F7FA]/85 border border-[#DCE3EC] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[13px] font-bold text-[#0F2544]">
+                    Rincian KPI per Bulan (Opsional, 2 desimal)
+                  </p>
+                  <p className="text-[12px] text-[#334E68]">
+                    Isi bulan yang dinilai saja (mis. Okt–Feb). Rata-rata dihitung otomatis.
+                  </p>
+                </div>
+                {KPI_MONTHS.some((m) => (editKpiMonthly[m.key] ?? '').trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleared: Record<string, string> = {};
+                      for (const m of KPI_MONTHS) cleared[m.key] = '';
+                      setEditKpiMonthly(cleared);
+                    }}
+                    className="text-[12px] font-semibold text-[#991B1B] hover:underline cursor-pointer"
+                  >
+                    Kosongkan semua bulan
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                {KPI_MONTHS.map((m) => (
+                  <div key={m.key}>
+                    <label className="block text-[11px] font-semibold text-[#334E68] mb-0.5">
+                      {m.short}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="—"
+                      value={editKpiMonthly[m.key] ?? ''}
+                      onChange={(e) =>
+                        setEditKpiMonthly((prev) => ({
+                          ...prev,
+                          [m.key]: e.target.value,
+                        }))
+                      }
+                      className="w-full min-h-[36px] px-2 rounded-lg border border-[#CBD5E1] bg-white font-mono text-[13px] text-[#0F2544]"
+                    />
+                  </div>
+                ))}
               </div>
             </div>
 

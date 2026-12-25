@@ -25,7 +25,9 @@ import {
   DEFAULT_BRANDING,
   DEFAULT_RAPORT_CONFIG,
   hashRaportOtp,
+  KPI_MONTHS,
   resolveLogoDisplayConfig,
+  truncate2,
 } from './raportUtils';
 import type {
   AppBranding,
@@ -38,7 +40,19 @@ import type {
 function sanitizeScore(val: unknown): number | null {
   if (typeof val !== 'number' || !Number.isFinite(val)) return null;
   if (val < 0 || val > 100) return null;
-  return val;
+  return truncate2(val);
+}
+
+function sanitizeKpiMonthly(raw: unknown): Record<string, number | null> {
+  const out: Record<string, number | null> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const src = raw as Record<string, unknown>;
+  for (const m of KPI_MONTHS) {
+    if (m.key in src) {
+      out[m.key] = sanitizeScore(src[m.key]);
+    }
+  }
+  return out;
 }
 
 function sanitizeAttachments(
@@ -255,7 +269,8 @@ export async function loadAllRaportInputs(periodId: string): Promise<Record<stri
       map[key] = {
         ...data,
         memberId: key,
-        kpiScore: typeof data.kpiScore === 'number' && !Number.isNaN(data.kpiScore) ? data.kpiScore : null,
+        kpiScore: sanitizeScore(data.kpiScore),
+        kpiMonthly: sanitizeKpiMonthly(data.kpiMonthly),
         kpiNote: typeof data.kpiNote === 'string' ? data.kpiNote : '',
         attendanceScore:
           typeof data.attendanceScore === 'number' && !Number.isNaN(data.attendanceScore)
@@ -288,6 +303,7 @@ export async function saveSingleRaportInput(
   const cleanPayload: Omit<RaportInput, 'updatedAt'> = {
     memberId: input.memberId,
     kpiScore: sanitizeScore(input.kpiScore),
+    kpiMonthly: sanitizeKpiMonthly(input.kpiMonthly),
     kpiNote: typeof input.kpiNote === 'string' ? input.kpiNote : '',
     attendanceScore: sanitizeScore(input.attendanceScore),
     activenessScore: sanitizeScore(input.activenessScore),
@@ -311,7 +327,12 @@ export async function saveSingleRaportInput(
 
 export async function batchUpsertKpiInputs(
   periodId: string,
-  rows: Array<{ memberId: string; kpiScore: number | null; kpiNote: string }>,
+  rows: Array<{
+    memberId: string;
+    kpiScore: number | null;
+    kpiMonthly?: Record<string, number | null>;
+    kpiNote: string;
+  }>,
   existingInputs: Record<string, RaportInput>
 ): Promise<void> {
   const ops: Array<(batch: WriteBatch) => void> = rows.map((r) => (batch) => {
@@ -319,6 +340,7 @@ export async function batchUpsertKpiInputs(
     batch.set(doc(db, 'periods', periodId, 'raport_inputs', r.memberId), {
       memberId: r.memberId,
       kpiScore: sanitizeScore(r.kpiScore),
+      kpiMonthly: r.kpiMonthly !== undefined ? sanitizeKpiMonthly(r.kpiMonthly) : sanitizeKpiMonthly(prev?.kpiMonthly),
       kpiNote: typeof r.kpiNote === 'string' ? r.kpiNote : '',
       attendanceScore: sanitizeScore(prev?.attendanceScore),
       activenessScore: sanitizeScore(prev?.activenessScore),
@@ -348,6 +370,7 @@ export async function batchUpsertAttendanceInputs(
     batch.set(doc(db, 'periods', periodId, 'raport_inputs', r.memberId), {
       memberId: r.memberId,
       kpiScore: sanitizeScore(prev?.kpiScore),
+      kpiMonthly: sanitizeKpiMonthly(prev?.kpiMonthly),
       kpiNote: typeof prev?.kpiNote === 'string' ? prev.kpiNote : '',
       attendanceScore: sanitizeScore(r.attendanceScore),
       activenessScore: sanitizeScore(r.activenessScore),

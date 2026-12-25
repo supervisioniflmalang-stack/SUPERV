@@ -12,6 +12,9 @@ import {
   LogOut,
   MoreHorizontal,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pin,
   Plus,
   RefreshCw,
   Settings,
@@ -31,6 +34,7 @@ import {
   setActivePeriodId,
 } from '../../lib/firestoreService';
 import type { AdminDashboardData, Period } from '../../lib/types';
+import { useAutoHideSidebar } from '../../lib/useAutoHideSidebar';
 import { BrandLogo } from '../BrandLogo';
 import { Modal } from '../Modal';
 import { AppBootSkeleton, ContentCardSkeleton } from '../Skeleton';
@@ -88,6 +92,7 @@ const MORE_KEYS: AdminTab[] = ['assignments', 'periods', 'results', 'raport', 'a
 
 export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
   const { t } = useCopy();
+  const sidebar = useAutoHideSidebar('ifl_sidebar_admin_mode_v1');
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -277,6 +282,9 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
     if (periods.length === 0 && next !== 'overview' && next !== 'appearance' && next !== 'copy') return;
     setTab(next);
     setMoreOpen(false);
+    if (!sidebar.isPinned) {
+      sidebar.closeTemporarily();
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -326,16 +334,75 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
 
   return (
     <div className="min-h-dvh flex flex-col lg:flex-row">
-      {/* Desktop Liquid Glass Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 glass-sidebar sticky top-0 h-dvh">
-        <div className="px-5 h-16 flex items-center gap-3 border-b border-[#0F2544]/[0.08]">
-          <BrandLogo size="sm" />
-          <div className="min-w-0">
-            <span className="block text-[15px] font-bold text-[#0F2544] tracking-tight truncate">
-              {t('app_title')}
-            </span>
-            <span className="block text-[13px] text-[#334E68]">{t('admin_subtitle')}</span>
+      {/* Desktop Left-Edge Hover Sensor (only when sidebar is unpinned) */}
+      {!sidebar.isPinned && (
+        <>
+          <div
+            aria-hidden="true"
+            onMouseEnter={sidebar.handleEdgeEnter}
+            className="hidden lg:block fixed left-0 top-0 bottom-0 w-4 z-40"
+          />
+          <button
+            type="button"
+            onMouseEnter={sidebar.handleEdgeEnter}
+            onClick={sidebar.openTemporarily}
+            aria-label="Tampilkan menu pengurus"
+            title="Arahkan kursor atau klik untuk membuka menu"
+            className={`sidebar-edge-handle hidden lg:flex fixed left-0 z-40 w-5 h-20 rounded-r-full items-center justify-center text-[#0F2544] cursor-pointer ${
+              sidebar.isHovered ? 'opacity-0 pointer-events-none' : 'opacity-90'
+            }`}
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </>
+      )}
+
+      {/* Desktop Liquid Glass Sidebar (Pinned by default, floating auto-hide when unpinned) */}
+      <aside
+        onMouseEnter={sidebar.handleSidebarEnter}
+        onMouseLeave={sidebar.handleSidebarLeave}
+        className={`hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 h-dvh sidebar-drawer ${
+          sidebar.isPinned
+            ? 'glass-sidebar sticky top-0 translate-x-0 opacity-100'
+            : `glass-sidebar-floating fixed left-0 top-0 bottom-0 z-50 ${
+                sidebar.isHovered
+                  ? 'translate-x-0 opacity-100'
+                  : '-translate-x-full opacity-0 pointer-events-none'
+              }`
+        }`}
+      >
+        <div className="px-4 h-16 flex items-center justify-between gap-2 border-b border-[#0F2544]/[0.08]">
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandLogo size="sm" />
+            <div className="min-w-0">
+              <span className="block text-[15px] font-bold text-[#0F2544] tracking-tight truncate">
+                {t('app_title')}
+              </span>
+              <span className="block text-[13px] text-[#334E68]">{t('admin_subtitle')}</span>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={sidebar.togglePin}
+            aria-label={sidebar.isPinned ? 'Sembunyikan menu (mode otomatis)' : 'Sematkan menu'}
+            title={
+              sidebar.isPinned
+                ? 'Sembunyikan menu (muncul saat kursor ke tepi kiri)'
+                : 'Sematkan menu agar selalu tampil'
+            }
+            className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center cursor-pointer press-scale transition-colors ${
+              sidebar.isPinned
+                ? 'text-[#334E68] hover:text-[#0F2544] hover:bg-[#0F2544]/[0.08]'
+                : 'bg-[#0F2544]/10 text-[#0F2544] hover:bg-[#0F2544]/16'
+            }`}
+          >
+            {sidebar.isPinned ? (
+              <PanelLeftClose className="w-[18px] h-[18px]" />
+            ) : (
+              <Pin className="w-[18px] h-[18px]" />
+            )}
+          </button>
         </div>
 
         <nav className="flex-1 p-3.5 space-y-5 overflow-y-auto" aria-label="Menu Pengurus">
@@ -364,12 +431,12 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
                     type="button"
                     disabled={disabled}
                     onClick={() => selectTab(item.key)}
-                    className={`w-full min-h-[46px] px-3.5 rounded-full text-[15px] flex items-center gap-3 press-scale transition-colors ${
+                    className={`w-full min-h-[46px] px-3.5 rounded-full text-[15px] flex items-center gap-3 press-scale transition-all duration-200 ${
                       active
                         ? 'bg-[#0F2544] text-white font-semibold shadow-sm cursor-pointer'
                         : disabled
                           ? 'text-[#334E68]/50 cursor-not-allowed'
-                          : 'text-[#0F2544] font-medium hover:bg-[#0F2544]/[0.08] cursor-pointer'
+                          : 'text-[#0F2544] font-medium hover:bg-[#0F2544]/[0.08] hover:translate-x-0.5 cursor-pointer'
                     }`}
                   >
                     <Icon className="w-5 h-5 shrink-0" />
@@ -387,7 +454,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
           <button
             type="button"
             onClick={onBackHome}
-            className="w-full min-h-[44px] px-3.5 rounded-full text-[14px] font-semibold text-[#334E68] hover:text-[#0F2544] hover:bg-[#0F2544]/[0.06] flex items-center gap-2.5 cursor-pointer press-scale"
+            className="w-full min-h-[44px] px-3.5 rounded-full text-[14px] font-semibold text-[#334E68] hover:text-[#0F2544] hover:bg-[#0F2544]/[0.06] flex items-center gap-2.5 cursor-pointer press-scale transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Portal Anggota</span>
@@ -395,7 +462,7 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full min-h-[44px] px-3.5 rounded-full text-[14px] font-semibold text-[#991B1B] hover:bg-[#FEF2F2] flex items-center gap-2.5 cursor-pointer press-scale"
+            className="w-full min-h-[44px] px-3.5 rounded-full text-[14px] font-semibold text-[#991B1B] hover:bg-[#FEF2F2] flex items-center gap-2.5 cursor-pointer press-scale transition-colors"
           >
             <LogOut className="w-4 h-4" />
             <span>Keluar</span>
@@ -409,6 +476,18 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
         <header className="sticky top-0 z-30 glass-header safe-top-pad">
           <div className="px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
+              {!sidebar.isPinned && (
+                <button
+                  type="button"
+                  onMouseEnter={sidebar.handleEdgeEnter}
+                  onClick={sidebar.openTemporarily}
+                  aria-label="Buka menu samping"
+                  title="Buka menu (atau arahkan kursor ke tepi kiri)"
+                  className="hidden lg:inline-flex w-10 h-10 rounded-full border border-white/70 bg-white/65 hover:bg-white/90 text-[#0F2544] items-center justify-center shrink-0 cursor-pointer press-scale transition-colors"
+                >
+                  <PanelLeftOpen className="w-[18px] h-[18px]" />
+                </button>
+              )}
               <div className="lg:hidden">
                 <BrandLogo size="sm" />
               </div>
@@ -448,7 +527,12 @@ export function AdminPortal({ onBackHome, onNotify }: AdminPortalProps) {
         </header>
 
         {/* Tab body */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-mobile-tabbar animate-page-enter" key={tab}>
+        <main
+          className={`flex-1 w-full mx-auto px-4 sm:px-6 pt-5 pb-mobile-tabbar animate-page-enter transition-all duration-300 ${
+            sidebar.isPinned ? 'max-w-6xl' : 'max-w-7xl'
+          }`}
+          key={tab}
+        >
           {dataError && (
             <div className="mb-5 p-4 rounded-[20px] bg-[#FEF2F2] border border-[#FECACA] text-[15px] text-[#991B1B]">
               {dataError}

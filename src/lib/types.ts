@@ -255,6 +255,7 @@ export interface RaportConfig {
 export interface RaportInput {
   memberId: string;
   kpiScore: number | null;
+  kpiMonthly?: Record<string, number | null>;
   kpiNote: string;
   attendanceScore: number | null;
   activenessScore: number | null;
@@ -360,6 +361,8 @@ export interface ParsedKpiCsvRow {
   nilai_kpi: string;
   catatan_atasan: string;
   parsedScore: number | null;
+  monthlyValues?: Record<string, number | null>;
+  filledMonthLabels?: string[];
   matchedMemberId?: string;
   errors: string[];
   warnings: string[];
