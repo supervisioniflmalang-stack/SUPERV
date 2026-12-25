@@ -131,14 +131,13 @@ export function MemberRatersView({
   };
 
   return (
-    <div className="min-h-dvh flex flex-col">
-      <MemberPortalHeader
-        active="raters"
-        memberName={memberName}
-        peerBadge={peerBadge}
-        onNavigate={onNavigate}
-        onLogout={onLogout}
-      />
+    <MemberPortalHeader
+      active="raters"
+      memberName={memberName}
+      peerBadge={peerBadge}
+      onNavigate={onNavigate}
+      onLogout={onLogout}
+    >
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-mobile-tabbar space-y-5 animate-page-enter">
         {/* Hero Summary */}
@@ -395,6 +394,6 @@ export function MemberRatersView({
           </div>
         )}
       </main>
-    </div>
+    </MemberPortalHeader>
   );
 }

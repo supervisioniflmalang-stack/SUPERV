@@ -103,27 +103,26 @@ export function MemberProfileView({
                   : t('home_raters_pending_tpl', { count: ratersState.pendingCount });
 
   return (
-    <div className="min-h-dvh flex flex-col">
-      <MemberPortalHeader
-        active="home"
-        memberName={portal.evaluatorName}
-        portalTitle={t('app_title')}
-        peerBadge={totalCount > 0 ? `${submittedCount}/${totalCount}` : undefined}
-        ratersBadge={
-          ratersState.status === 'ok' && ratersState.pendingCount > 0
-            ? String(ratersState.pendingCount)
-            : undefined
-        }
-        raportReady={Boolean(raportPublished)}
-        labels={{
-          home: t('nav_home'),
-          peer: t('nav_peer'),
-          raters: t('nav_raters'),
-          profile: t('nav_profile'),
-        }}
-        onNavigate={onNavigate}
-        onLogout={onLogout}
-      />
+    <MemberPortalHeader
+      active="home"
+      memberName={portal.evaluatorName}
+      portalTitle={t('app_title')}
+      peerBadge={totalCount > 0 ? `${submittedCount}/${totalCount}` : undefined}
+      ratersBadge={
+        ratersState.status === 'ok' && ratersState.pendingCount > 0
+          ? String(ratersState.pendingCount)
+          : undefined
+      }
+      raportReady={Boolean(raportPublished)}
+      labels={{
+        home: t('nav_home'),
+        peer: t('nav_peer'),
+        raters: t('nav_raters'),
+        profile: t('nav_profile'),
+      }}
+      onNavigate={onNavigate}
+      onLogout={onLogout}
+    >
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-mobile-tabbar space-y-5 animate-page-enter">
         {/* Hero Greeting Card (Navy Glass) — One Clear Primary Action */}
@@ -320,6 +319,6 @@ export function MemberProfileView({
           {t('member_closing_text')}
         </p>
       </main>
-    </div>
+    </MemberPortalHeader>
   );
 }

@@ -204,16 +204,15 @@ export function MemberRaportView({
     [portal.role, portal.department, portal.division].filter(Boolean).join(' · ') || 'Anggota IFL';
 
   return (
-    <div className="min-h-dvh flex flex-col">
-      <MemberPortalHeader
-        active="profile"
-        memberName={portal.evaluatorName}
-        logoDataUrl={snapshot?.logoDataUrl}
-        peerBadge={peerBadge}
-        raportReady={Boolean(snapshot)}
-        onNavigate={onNavigate}
-        onLogout={onLogout}
-      />
+    <MemberPortalHeader
+      active="profile"
+      memberName={portal.evaluatorName}
+      logoDataUrl={snapshot?.logoDataUrl}
+      peerBadge={peerBadge}
+      raportReady={Boolean(snapshot)}
+      onNavigate={onNavigate}
+      onLogout={onLogout}
+    >
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-mobile-tabbar space-y-5 animate-page-enter">
         {/* 1. Identitas Anggota */}
@@ -526,6 +525,6 @@ export function MemberRaportView({
           />
         )}
       </Modal>
-    </div>
+    </MemberPortalHeader>
   );
 }

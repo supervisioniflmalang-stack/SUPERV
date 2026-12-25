@@ -22,14 +22,13 @@ export function MemberCompleteView({
 }: MemberCompleteViewProps) {
   const { t } = useCopy();
   return (
-    <div className="min-h-dvh flex flex-col">
-      <MemberPortalHeader
-        active="peer"
-        memberName={evaluatorName}
-        peerBadge={`${totalCount}/${totalCount}`}
-        onNavigate={onNavigate}
-        onLogout={onLogout}
-      />
+    <MemberPortalHeader
+      active="peer"
+      memberName={evaluatorName}
+      peerBadge={`${totalCount}/${totalCount}`}
+      onNavigate={onNavigate}
+      onLogout={onLogout}
+    >
 
       <main className="flex-1 flex items-center justify-center px-4 sm:px-6 pt-8 pb-mobile-tabbar animate-page-enter">
         <div className="w-full max-w-lg ios-card-form p-8 sm:p-10 text-center animate-card-enter">
@@ -69,6 +68,6 @@ export function MemberCompleteView({
           </div>
         </div>
       </main>
-    </div>
+    </MemberPortalHeader>
   );
 }

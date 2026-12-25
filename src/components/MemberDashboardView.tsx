@@ -90,17 +90,16 @@ export function MemberDashboardView({
   );
 
   return (
-    <div className="min-h-dvh flex flex-col">
-      <MemberPortalHeader
-        active="peer"
-        memberName={portal.evaluatorName}
-        peerBadge={totalCount > 0 ? `${doneCount}/${totalCount}` : undefined}
-        onNavigate={(target) => {
-          if (onNavigate) onNavigate(target);
-          else if (target === 'home' && onBackProfile) onBackProfile();
-        }}
-        onLogout={onLogout}
-      />
+    <MemberPortalHeader
+      active="peer"
+      memberName={portal.evaluatorName}
+      peerBadge={totalCount > 0 ? `${doneCount}/${totalCount}` : undefined}
+      onNavigate={(target) => {
+        if (onNavigate) onNavigate(target);
+        else if (target === 'home' && onBackProfile) onBackProfile();
+      }}
+      onLogout={onLogout}
+    >
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-mobile-tabbar space-y-5 animate-page-enter">
         {/* Greeting & Progress Card (Navy Glass) */}
@@ -400,6 +399,6 @@ export function MemberDashboardView({
 
         <p className="text-center text-[13px] text-[#334E68] pt-1">{t('member_closing_text')}</p>
       </main>
-    </div>
+    </MemberPortalHeader>
   );
 }

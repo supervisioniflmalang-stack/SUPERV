@@ -23,11 +23,9 @@ import {
   formatRaportScore,
   formatWeightPct,
   getSnapshotAttachments,
-  resolveLogoDisplayConfig,
   sanitizePdfFilename,
 } from './raportUtils';
 import type { PeerItemAverage, PublishedRaport } from './types';
-import { getInitials } from './utils';
 
 // Reference editorial palette
 const PAGE_BG = '#F2F2F2';
@@ -176,28 +174,11 @@ function createStyles(fontFamily: string) {
       width: A4_W,
       height: A4_H,
     },
-    // Minimal top-left brand header matching reference
+    // Minimal top-left brand header (text only, no icon)
     brandBar: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 7,
       marginBottom: 18,
-    },
-    brandLogoWrap: {
-      width: 24,
-      height: 24,
-      borderRadius: 5,
-      backgroundColor: '#FFFFFF',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: 2,
-      borderWidth: 0.5,
-      borderColor: RULE,
-    },
-    brandLogoImg: {
-      width: 20,
-      height: 20,
-      objectFit: 'contain',
     },
     brandName: {
       fontSize: 11,
@@ -389,57 +370,40 @@ function createStyles(fontFamily: string) {
       color: '#FFFFFF',
       lineHeight: 1.46,
     },
-    // ===== PAGE 3: PROFIL (2-col message + portrait + ALL 3 components + big numbers) =====
-    profileTopRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'flex-start',
-      gap: 20,
-      marginBottom: 18,
+    // ===== PAGE 3: PROFIL (emphasis on large member name, no initials box) =====
+    profileHeaderBlock: {
+      marginBottom: 20,
+      paddingBottom: 16,
+      borderBottomWidth: 0.75,
+      borderBottomColor: RULE,
     },
-    profileLeftCol: {
-      flex: 1,
-      paddingTop: 2,
+    profileRule: {
+      width: 56,
+      height: 4,
+      backgroundColor: NAVY,
+      marginTop: 2,
+      marginBottom: 14,
+    },
+    profileMemberName: {
+      fontSize: 32,
+      fontWeight: 700,
+      color: INK,
+      lineHeight: 1.12,
+      letterSpacing: -0.5,
+      marginBottom: 6,
+    },
+    profileMemberRole: {
+      fontSize: 12,
+      fontWeight: 500,
+      color: NAVY,
+      lineHeight: 1.38,
+      marginBottom: 12,
     },
     profileGreeting: {
       fontSize: 11,
       color: INK_SOFT,
-      lineHeight: 1.48,
-      marginBottom: 14,
-    },
-    profileMemberName: {
-      fontSize: 16,
-      fontWeight: 700,
-      color: INK,
-      lineHeight: 1.2,
-      marginBottom: 2,
-    },
-    profileMemberRole: {
-      fontSize: 10,
-      color: INK_SOFT,
-      lineHeight: 1.38,
-    },
-    portraitFrame: {
-      width: 152,
-      height: 186,
-      backgroundColor: '#23282D',
-      alignItems: 'center',
-      justifyContent: 'center',
-      position: 'relative',
-      overflow: 'hidden',
-    },
-    portraitInitials: {
-      fontSize: 48,
-      fontWeight: 700,
-      color: '#FFFFFF',
-      letterSpacing: 2,
-    },
-    portraitRoleCaption: {
-      fontSize: 9,
-      color: 'rgba(255,255,255,0.82)',
-      marginTop: 7,
-      textTransform: 'uppercase',
-      letterSpacing: 1,
+      lineHeight: 1.5,
+      maxWidth: 490,
     },
     warnBox: {
       paddingVertical: 9,
@@ -977,22 +941,6 @@ function createStyles(fontFamily: string) {
   });
 }
 
-// Geometric diamond brand mark fallback matching reference ("Ginyard Inc." mark)
-function BrandMarkFallback() {
-  return (
-    <Svg width={15} height={15} viewBox="0 0 24 24">
-      <Path
-        d="M12 2L22 12L12 22L2 12L12 2Z"
-        stroke={NAVY}
-        strokeWidth={2.2}
-        fill="none"
-        strokeLinejoin="round"
-      />
-      <Path d="M12 6.5L17.5 12L12 17.5L6.5 12L12 6.5Z" fill={PURPLE} />
-    </Svg>
-  );
-}
-
 function TargetIconWhite() {
   return (
     <Svg width={16} height={16} viewBox="0 0 24 24">
@@ -1079,23 +1027,12 @@ function PageBackdrop({
 function BrandHeader({
   styles,
   orgName,
-  logoDataUrl,
-  showLogo,
 }: {
   styles: ReturnType<typeof createStyles>;
   orgName: string;
-  logoDataUrl: string;
-  showLogo: boolean;
 }) {
   return (
     <View style={styles.brandBar} fixed>
-      {showLogo && logoDataUrl ? (
-        <View style={styles.brandLogoWrap}>
-          <Image src={logoDataUrl} style={styles.brandLogoImg} />
-        </View>
-      ) : (
-        <BrandMarkFallback />
-      )}
       <Text style={styles.brandName}>{orgName}</Text>
     </View>
   );
@@ -1305,8 +1242,6 @@ function RaportPdfDocument({
   };
 
   const orgName = snapshot.organizationName || 'Indonesian Future Leaders';
-  const logoCfg = resolveLogoDisplayConfig(snapshot.logoConfig);
-  const showLogoInHeader = Boolean(snapshot.logoDataUrl && logoCfg.showInPdfHeader);
   const publishedDate = formatDateId(snapshot.publishedAt);
   const yearStr = extractYear(snapshot.periodName, snapshot.publishedAt);
 
@@ -1445,12 +1380,7 @@ function RaportPdfDocument({
         <PageBackdrop src={backdrops.cover} style={styles.bgImage} />
         <View style={styles.coverWrap}>
           <View>
-            <BrandHeader
-              styles={styles}
-              orgName={orgName}
-              logoDataUrl={snapshot.logoDataUrl}
-              showLogo={Boolean(snapshot.logoDataUrl)}
-            />
+            <BrandHeader styles={styles} orgName={orgName} />
             <View style={styles.coverHero}>
               <Text style={styles.coverTitleTop}>{coverTitleTop}</Text>
               <View style={styles.coverYearRow}>
@@ -1481,12 +1411,7 @@ function RaportPdfDocument({
       {/* ===== HALAMAN 2: DAFTAR ISI (Ref Page 2) ===== */}
       <Page size="A4" style={styles.page}>
         <PageBackdrop src={backdrops.toc} style={styles.bgImage} />
-        <BrandHeader
-          styles={styles}
-          orgName={orgName}
-          logoDataUrl={snapshot.logoDataUrl}
-          showLogo={showLogoInHeader}
-        />
+        <BrandHeader styles={styles} orgName={orgName} />
 
         <Text style={styles.tocTitle}>{txt('pdf_toc_title')}</Text>
 
@@ -1512,28 +1437,14 @@ function RaportPdfDocument({
       <Page size="A4" style={styles.page}>
         <PageBackdrop src={backdrops.profile} style={styles.bgImage} />
         <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('profil')} />
-        <BrandHeader
-          styles={styles}
-          orgName={orgName}
-          logoDataUrl={snapshot.logoDataUrl}
-          showLogo={showLogoInHeader}
-        />
+        <BrandHeader styles={styles} orgName={orgName} />
 
-        <View style={styles.profileTopRow}>
-          <View style={styles.profileLeftCol}>
-            <Text style={styles.pageTitle}>{txt('pdf_profile_title')}</Text>
-            <Text style={styles.profileGreeting}>{txt('pdf_profile_greeting')}</Text>
-            <Text style={styles.profileMemberName}>{snapshot.name}</Text>
-            <Text style={styles.profileMemberRole}>{roleLine}</Text>
-          </View>
-
-          {/* Editorial monochrome portrait frame with crisp initials */}
-          <View style={styles.portraitFrame}>
-            <Text style={styles.portraitInitials}>{getInitials(snapshot.name)}</Text>
-            <Text style={styles.portraitRoleCaption}>
-              {snapshot.department || snapshot.role || 'Anggota'}
-            </Text>
-          </View>
+        <View style={styles.profileHeaderBlock}>
+          <Text style={styles.pageTitle}>{txt('pdf_profile_title')}</Text>
+          <View style={styles.profileRule} />
+          <Text style={styles.profileMemberName}>{snapshot.name}</Text>
+          <Text style={styles.profileMemberRole}>{roleLine}</Text>
+          <Text style={styles.profileGreeting}>{txt('pdf_profile_greeting')}</Text>
         </View>
 
         {snapshot.incompleteData && (
@@ -1616,12 +1527,7 @@ function RaportPdfDocument({
       <Page size="A4" style={styles.page} wrap>
         <PageBackdrop src={backdrops.summary} style={styles.bgImage} />
         <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('ringkasan')} />
-        <BrandHeader
-          styles={styles}
-          orgName={orgName}
-          logoDataUrl={snapshot.logoDataUrl}
-          showLogo={showLogoInHeader}
-        />
+        <BrandHeader styles={styles} orgName={orgName} />
 
         <Text style={styles.pageTitle}>{txt('pdf_summary_title')}</Text>
         <Text style={styles.lead}>{txt('pdf_sec1_desc')}</Text>
@@ -1705,12 +1611,7 @@ function RaportPdfDocument({
       <Page size="A4" style={styles.page} wrap>
         <PageBackdrop src={backdrops.aspects} style={styles.bgImage} />
         <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('aspek')} />
-        <BrandHeader
-          styles={styles}
-          orgName={orgName}
-          logoDataUrl={snapshot.logoDataUrl}
-          showLogo={showLogoInHeader}
-        />
+        <BrandHeader styles={styles} orgName={orgName} />
 
         <Text style={styles.pageTitle}>{txt('pdf_aspects_title')}</Text>
         <View style={styles.sectionBulletRow}>
@@ -1845,12 +1746,7 @@ function RaportPdfDocument({
       <Page size="A4" style={styles.page} wrap>
         <PageBackdrop src={backdrops.messages} style={styles.bgImage} />
         <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('pesan')} />
-        <BrandHeader
-          styles={styles}
-          orgName={orgName}
-          logoDataUrl={snapshot.logoDataUrl}
-          showLogo={showLogoInHeader}
-        />
+        <BrandHeader styles={styles} orgName={orgName} />
 
         <Text style={styles.pageTitle}>{txt('pdf_sec2_title')}</Text>
         <Text style={[styles.lead, { marginBottom: 14 }]}>{txt('pdf_sec2_desc')}</Text>
@@ -1919,12 +1815,7 @@ function RaportPdfDocument({
         <Page size="A4" style={styles.page} wrap>
           <PageBackdrop src={backdrops.aspects} style={styles.bgImage} />
           <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('lampiran')} />
-          <BrandHeader
-            styles={styles}
-            orgName={orgName}
-            logoDataUrl={snapshot.logoDataUrl}
-            showLogo={showLogoInHeader}
-          />
+          <BrandHeader styles={styles} orgName={orgName} />
 
           <Text style={styles.pageTitle}>{txt('pdf_attach_link_title')}</Text>
           <Text style={styles.lead}>{txt('pdf_sec3_desc')}</Text>
@@ -1962,12 +1853,7 @@ function RaportPdfDocument({
         <Text style={{ position: 'absolute', opacity: 0, fontSize: 1 }} render={track('penutup')} />
 
         <View style={styles.closingWrap}>
-          <BrandHeader
-            styles={styles}
-            orgName={orgName}
-            logoDataUrl={snapshot.logoDataUrl}
-            showLogo={Boolean(snapshot.logoDataUrl)}
-          />
+          <BrandHeader styles={styles} orgName={orgName} />
           <Text style={styles.closingTitle}>{txt('pdf_closing_title')}</Text>
           <Text style={styles.closingDesc}>{txt('pdf_closing_desc')}</Text>
 
